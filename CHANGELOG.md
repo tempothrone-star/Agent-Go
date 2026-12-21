@@ -54,6 +54,14 @@ pre-1.0 until the release checklist in ROADMAP.md completes.
   dependencies, benchmark plan, changelog, roadmap, MIT license.
 - **CI**: fmt/vet/test/race/fuzz-seed/wasm/idle-workflow.
 
+- **Phase 5 (partial) — cross-system benchmarking**: OpenClaw
+  2026.12.16 installed from npm on Node 24.22.3 (node-linux-x64 npm
+  package) and measured against the shared mock; results committed in
+  `docs/benchmarks/results/comparison-20261221.md` (idle RSS 1128 MiB,
+  one-shot wall min 9336 ms, in-turn min 1303 ms, peak RSS 781.6 MiB).
+  Hermes Agent attempted and blocked on Python ≥ 3.13 availability —
+  documented, no numbers invented.
+
 ### Known limitations
 
 - Cross-system benchmark numbers (Hermes, OpenClaw) pending Phase 5 runs.

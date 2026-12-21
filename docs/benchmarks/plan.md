@@ -50,9 +50,15 @@ part of its measured cost — noted in the results.
   assemble 1000 msgs ≈ 516 µs, native tool ≈ 3.9 µs, WASI tool ≈ 4.8 ms
   (per-call instantiation, no reuse).
 
-## Pending
+## Cross-system results
 
-Hermes/OpenClaw runs require their runtimes in the environment (Phase 5):
-install, point at the same mock, run W1–W6, commit
-`results/comparison-<date>.md` with raw command output. Until those
-files exist, no cross-system claims are made.
+- `results/comparison-20261221.md` — **OpenClaw 2026.12.16 measured**
+  against the shared mock: idle 1128 MiB / 0 % CPU (gateway), one-shot
+  wall min 9336 ms, in-turn min 1303 ms, peak RSS 781.6 MiB — vs
+  Agent-Go 11 MiB / 0 % / 9 ms / 0.577 ms in-turn / 14.0 MiB peak.
+  W4–W6 were not run for OpenClaw (its tool/permission model and lack
+  of a wasm sandbox are not equivalent workloads — noted in the file).
+- **Hermes Agent: blocked** in this environment (requires Python
+  ≥ 3.13; only 3.11 present; prebuilt CPython sources are outside the
+  sandbox allowlist and apt mirrors are unreachable). No Hermes numbers
+  exist and none are claimed.

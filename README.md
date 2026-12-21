@@ -42,7 +42,7 @@ Phase 1–4 complete (research → core → UIs). See
 | Context optimizer (token budget, summaries) | ✅ implemented, tested |
 | Security gates + audit + emergency stop | ✅ implemented, tested |
 | Idle resource targets (RSS/CPU/startup) | ✅ **measured: 11 MiB / 0% / 8 ms** |
-| Benchmarks vs Hermes Agent / OpenClaw | 🚧 plan + harness ready (docs/benchmarks) |
+| Benchmarks vs Hermes Agent / OpenClaw | ✅ OpenClaw measured ([results](docs/benchmarks/results/comparison-20261221.md)); Hermes blocked on Python ≥ 3.13 |
 | CI, fuzz corpus, race | ✅ workflows + corpus present |
 
 ## Quick start

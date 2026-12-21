@@ -15,13 +15,17 @@ Headless, TUI, Gio GUI (build-tagged), CLI surface, WASI demo module.
 Tests (unit/integration/fuzz), race, gofmt/vet, idle-resource
 measurements meeting all targets, benchmark harness, docs set, CI.
 
-## Phase 5 — Benchmarking & comparison (next)
-1. Provision Python (Hermes) and Node (OpenClaw) runtimes.
-2. Implement W1–W6 against the shared mock for both systems.
-3. Commit `docs/benchmarks/results/comparison-<date>.md` with raw
-   output — no numbers without a committed run.
-4. Profile Agent-Go hot paths from those runs (candidate: assembly
-   allocations, wasm instantiation warm pool).
+## Phase 5 — Benchmarking & comparison (in progress)
+- [x] OpenClaw 2026.12.16: W1/W2/W3 measured against the shared mock
+      (`docs/benchmarks/results/comparison-20261221.md`).
+- [ ] Hermes Agent: blocked on Python ≥ 3.13 in this environment
+      (install attempt + exact blockers recorded in the results file).
+- [ ] W4–W6 for OpenClaw where workloads are equivalent (tool-loop
+      harness through its approval model; skip non-equivalents).
+- [ ] Profile Agent-Go hot paths from comparison runs (candidates:
+      assembly allocations, wasm instantiation warm pool).
+- [ ] Re-run comparison on a host with Python 3.13+ and publish the
+      three-way table.
 
 ## Phase 6 — Release
 - [ ] TinyGo-built wasm demo (smaller artifact) when toolchain available
