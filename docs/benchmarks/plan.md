@@ -44,7 +44,7 @@ part of its measured cost — noted in the results.
 ## Results (Agent-Go, measured in this repo)
 
 - `results/idle-20261221.md` — W1/W2: **11 MiB RSS, 0 % idle CPU,
-  8 ms headless one-shot** (targets: 10–30 MiB, <1 %, <1 s — all met).
+  9 ms headless one-shot** (targets: 10–30 MiB, <1 %, <1 s — all met).
 - `results/micro-20261221.md` — W3/W5/W6 raw numbers:
   direct SSE ≈ 26 µs, full engine turn ≈ 577 µs (overhead ≈ 551 µs/turn),
   assemble 1000 msgs ≈ 516 µs, native tool ≈ 3.9 µs, WASI tool ≈ 4.8 ms

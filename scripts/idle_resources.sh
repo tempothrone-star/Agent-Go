@@ -14,7 +14,7 @@ TO_STDOUT=0
 export GOPROXY=direct GOSUMDB=off GOFLAGS=-mod=mod
 TMPDIR_BENCH="$(mktemp -d -t agentgo-bench-XXXX)"
 BIN="$TMPDIR_BENCH/agentgo"
-go build -o "$BIN" ./cmd/agentgo
+go build -tags sqlite_fts5 -o "$BIN" ./cmd/agentgo
 
 HOME_DIR="$(mktemp -d -t agentgo-home-XXXX)"
 export AGENTGO_HOME="$HOME_DIR"
@@ -114,7 +114,7 @@ report=$(cat <<MD
 - Date: $(date -u +%Y-%m-%dT%H:%M:%SZ)
 - Mock port: $PORT (random)
 - Host: $(uname -sm), $(nproc) CPUs, Go $(go version | awk '{print $3}')
-- Binary: \`go build ./cmd/agentgo\` (default build, no desktopgui tag)
+- Binary: \`go build -tags sqlite_fts5 ./cmd/agentgo\`
 - Method: scripts/idle_resources.sh — mock LLM on 127.0.0.1:$PORT; idle
   session held open on stdin; /proc sampling over a 10 s window.
 

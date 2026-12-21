@@ -65,6 +65,7 @@ type Monitor struct {
 	ext     External
 	stop    chan struct{}
 	done    chan struct{}
+	started atomic.Bool
 	stopped atomic.Bool
 
 	activity atomic.Int64  // decremented implicitly by tick; bumped by RecordActivity
@@ -102,14 +103,20 @@ func (m *Monitor) RecordTokens(n int) { m.tokens.push(float64(n)) }
 
 // Start launches the sampling loop.
 func (m *Monitor) Start() {
-	go m.loop()
+	if m.started.CompareAndSwap(false, true) {
+		go m.loop()
+	}
 }
 
 // Stop terminates the sampling loop and waits for it to exit.
 func (m *Monitor) Stop() {
 	if m.stopped.CompareAndSwap(false, true) {
 		close(m.stop)
-		<-m.done
+		// Only wait for the loop if it was actually started; otherwise
+		// done never closes and Stop would deadlock (StartMonitor=false).
+		if m.started.Load() {
+			<-m.done
+		}
 	}
 }
 

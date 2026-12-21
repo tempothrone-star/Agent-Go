@@ -48,7 +48,7 @@ Phase 1–4 complete (research → core → UIs). See
 ## Quick start
 
 ```sh
-go build -o agentgo ./cmd/agentgo
+go build -tags sqlite_fts5 -o agentgo ./cmd/agentgo   # sqlite_fts5: enable FTS5 recall
 
 # one-shot, headless (NDJSON events with --json)
 export OPENAI_API_KEY=sk-...
@@ -58,7 +58,7 @@ export OPENAI_API_KEY=sk-...
 ./agentgo chat
 
 # desktop GUI (Linux needs libxkbcommon + display SDK; see docs/building.md)
-go build -tags desktopgui -o agentgo-gui ./cmd/agentgo && ./agentgo-gui gui
+go build -tags "desktopgui sqlite_fts5" -o agentgo-gui ./cmd/agentgo && ./agentgo-gui gui
 ```
 
 No API key? Point any OpenAI-compatible endpoint at it (Ollama, LM

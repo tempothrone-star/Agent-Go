@@ -10,9 +10,9 @@
 
 | Target | Command | Notes |
 |---|---|---|
-| Default CLI (headless+TUI, no GUI) | `go build -o agentgo ./cmd/agentgo` | zero system deps |
-| Desktop GUI | `go build -tags desktopgui -o agentgo ./cmd/agentgo` | see below |
-| Windows (with GUI) | `GOOS=windows GOARCH=amd64 go build -tags desktopgui ./...` | Gio is pure-Go on Windows |
+| Default CLI (headless+TUI, no GUI) | `go build -tags sqlite_fts5 -o agentgo ./cmd/agentgo` | zero system deps; `sqlite_fts5` enables FTS5 recall (else LIKE fallback) |
+| Desktop GUI | `go build -tags "desktopgui sqlite_fts5" -o agentgo ./cmd/agentgo` | see below |
+| Windows (with GUI) | `GOOS=windows GOARCH=amd64 go build -tags "desktopgui sqlite_fts5" ./...` | Gio is pure-Go on Windows |
 | js/wasm typecheck (GUI) | `GOOS=js GOARCH=wasm go build -tags desktopgui ./internal/ui/gui` | portable code compiles clean |
 | WASI modules | `./scripts/wasm.sh` | TinyGo if present, else Go `wasip1` |
 
@@ -27,7 +27,7 @@ X11 client headers, Vulkan headers (or the Mesa GL stack). On Debian/Ubuntu:
 ```sh
 sudo apt install pkg-config libxkbcommon-dev libwayland-dev libx11-dev \
     libvulkan-dev mesa-common-dev
-go build -tags desktopgui -o agentgo ./cmd/agentgo
+go build -tags "desktopgui sqlite_fts5" -o agentgo ./cmd/agentgo
 ```
 
 Verified in this repo: Windows and js/wasm cross-builds of the GUI
@@ -55,7 +55,7 @@ JSON on stdout, exit 0 on success.
 ```sh
 gofmt -l .                     # must be empty
 go vet ./...
-go test ./...
+go test -tags sqlite_fts5 ./...
 go test -race ./...            # wasm demo test skips under -race (documented)
 go test -fuzz FuzzX -fuzztime 10s   # per fuzz target
 ./scripts/wasm.sh && go test ./internal/modules/

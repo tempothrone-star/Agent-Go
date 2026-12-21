@@ -19,18 +19,18 @@ jobs:
         run: go vet ./...
       - name: build (default + cross targets)
         run: |
-          go build ./...
-          GOOS=windows GOARCH=amd64 go build -tags desktopgui ./...
+          go build -tags sqlite_fts5 ./...
+          GOOS=windows GOARCH=amd64 go build -tags "desktopgui sqlite_fts5" ./...
           GOOS=js GOARCH=wasm go build -tags desktopgui ./internal/ui/gui
       - name: test
-        run: go test ./...
+        run: go test -tags sqlite_fts5 ./...
       - name: race
-        run: go test -race ./internal/core/ ./internal/events/ ./internal/security/ ./internal/scheduler/ ./internal/storage/
+        run: go test -tags sqlite_fts5 -race ./internal/core/ ./internal/events/ ./internal/security/ ./internal/scheduler/ ./internal/storage/
       - name: fuzz seeds
         run: |
-          go test ./internal/config/ -run Fuzz
-          go test ./internal/providers/ -run Fuzz
-          go test ./internal/modules/ -run Fuzz
+          go test -tags sqlite_fts5 ./internal/config/ -run Fuzz
+          go test -tags sqlite_fts5 ./internal/providers/ -run Fuzz
+          go test -tags sqlite_fts5 ./internal/modules/ -run Fuzz
 
   wasm:
     runs-on: ubuntu-latest
@@ -42,7 +42,7 @@ jobs:
       - name: build + test wasm module
         run: |
           ./scripts/wasm.sh
-          go test ./internal/modules/ -run TestWasm -count=1
+          go test -tags sqlite_fts5 ./internal/modules/ -run TestWasm -count=1
 
   resources:
     runs-on: ubuntu-latest

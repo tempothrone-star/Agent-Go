@@ -47,7 +47,7 @@ pre-1.0 until the release checklist in ROADMAP.md completes.
   end-to-end engine tests against mocked LLM (stream, tool loop,
   deny/allow, retry, cancellation, session continuity).
 - **Benchmarks**: micro suite + end-to-end overhead harness; idle
-  resource script — measured 11 MiB RSS / 0 % idle CPU / 8 ms startup.
+  resource script — measured 11 MiB RSS / 0 % idle CPU / 9 ms startup.
 - **WASI demo module** `wordcount` + `scripts/wasm.sh` (TinyGo-first,
   Go wasip1 fallback) with manifest integrity.
 - **Docs**: README, architecture, configuration, security, building,
