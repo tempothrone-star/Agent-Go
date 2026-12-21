@@ -1,0 +1,12 @@
+# binaries / build output
+/agentgo
+/bin/
+/dist/
+*.exe
+*.test
+*.out
+benchmarks/results/*.raw
+# data
+.agentgo/
+# editor
+*.swp
