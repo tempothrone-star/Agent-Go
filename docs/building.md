@@ -77,3 +77,17 @@ go test ./benchmarks ./internal/storage ./internal/context ./internal/modules \
 CI checks the default binaries on all three operating systems, builds the
 desktop on native OS runners, compiles the WASI source with both compilers,
 and runs the parser fuzz targets on Linux.
+
+### Optional NVIDIA live test
+
+With `NVIDIA_API_KEY` set in your environment, run the smoke test against the
+NVIDIA-hosted Nemotron 3.5 Super endpoint. It uses synthetic prompts and a
+disposable local profile. It verifies streamed text, token usage, session
+continuity, native and WASI execution, a denied tool call, and owner-memory
+recall alongside an untrusted import. It consumes nine requests when every
+turn follows the test prompt. The test profile
+paces requests at 40 per minute and disables retries.
+
+```sh
+python3 scripts/nvidia_smoke.py ./agentgo
+```

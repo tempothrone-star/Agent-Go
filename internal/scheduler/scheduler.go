@@ -264,6 +264,15 @@ func NewBucket(tokensPerMinute int) *Bucket {
 	if tokensPerMinute > 0 && burst < 100 {
 		burst = 100
 	}
+	return newBucket(rate, burst)
+}
+
+// NewRequestBucket paces requests without accumulating a burst while idle.
+func NewRequestBucket(requestsPerMinute int) *Bucket {
+	return newBucket(float64(requestsPerMinute)/60, 1)
+}
+
+func newBucket(rate, burst float64) *Bucket {
 	return &Bucket{rate: rate, burst: burst, tokens: burst, now: time.Now, last: time.Now()}
 }
 

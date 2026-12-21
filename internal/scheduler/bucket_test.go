@@ -8,6 +8,29 @@ import (
 	"time"
 )
 
+func TestRequestBucketPacesFortyRequestsPerMinute(t *testing.T) {
+	b := NewRequestBucket(40)
+	now := time.Now()
+	b.last = now
+	b.now = func() time.Time { return now }
+
+	if !b.Allow(1) || b.Allow(1) {
+		t.Fatal("the bucket must allow only one immediate request")
+	}
+	now = now.Add(1499 * time.Millisecond)
+	if b.Allow(1) {
+		t.Fatal("the next permit arrived before 1.5 seconds")
+	}
+	now = now.Add(2 * time.Millisecond)
+	if !b.Allow(1) {
+		t.Fatal("a permit should be available after 1.5 seconds")
+	}
+	now = now.Add(time.Minute)
+	if !b.Allow(1) || b.Allow(1) {
+		t.Fatal("idle time must not accumulate permits")
+	}
+}
+
 func TestBucketConsumesAndRefills(t *testing.T) {
 	// 6000 tokens/min = 100/s, burst = 30s worth = 3000.
 	b := NewBucket(6000)

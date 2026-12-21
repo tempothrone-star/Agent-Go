@@ -117,23 +117,48 @@ func (s *Store) SearchMemory(query string, limit int) ([]MemoryEntry, error) {
 	if s.hasFTS {
 		// Quote as an FTS5 phrase to keep user input from being parsed as
 		// query syntax (input validation, §11).
-		phrase := `"` + strings.ReplaceAll(query, `"`, `""`) + `"`
-		rows, err := s.db.Query(
-			`SELECT m.id,m.kind,m.content,m.provenance,m.session_id,m.origin,m.created_at,m.updated_at
-			 FROM memory_fts f JOIN memory m ON m.id=f.rowid
-			 WHERE memory_fts MATCH ? AND m.deleted=0 AND m.superseded_by IS NULL
-			 ORDER BY bm25(memory_fts) LIMIT ?`, phrase, limit)
-		if err != nil {
-			return nil, err
-		}
-		defer rows.Close()
-		return scanMemoryRows(rows)
+		return s.searchFTSMemory(quoteFTS(query), "", limit)
 	}
 	like := "%" + strings.ReplaceAll(strings.ReplaceAll(query, "%", `\%`), "_", `\_`) + "%"
 	rows, err := s.db.Query(
 		`SELECT id,kind,content,provenance,session_id,origin,created_at,updated_at
 		 FROM memory WHERE content LIKE ? ESCAPE '\' AND deleted=0 AND superseded_by IS NULL
 		 ORDER BY updated_at DESC LIMIT ?`, like, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	return scanMemoryRows(rows)
+}
+
+// SearchOwnerMemory ranks literal keyword matches from user-authored memory.
+// Provenance is applied before limiting results so other entries cannot crowd
+// out the eligible candidates.
+func (s *Store) SearchOwnerMemory(terms []string, limit int) ([]MemoryEntry, error) {
+	if len(terms) == 0 {
+		return nil, nil
+	}
+	if limit <= 0 || limit > 200 {
+		limit = 8
+	}
+	phrases := make([]string, 0, len(terms))
+	for _, term := range terms {
+		phrases = append(phrases, quoteFTS(term))
+	}
+	return s.searchFTSMemory(strings.Join(phrases, " OR "), "owner", limit)
+}
+
+func quoteFTS(phrase string) string {
+	return `"` + strings.ReplaceAll(phrase, `"`, `""`) + `"`
+}
+
+func (s *Store) searchFTSMemory(query, provenance string, limit int) ([]MemoryEntry, error) {
+	rows, err := s.db.Query(
+		`SELECT m.id,m.kind,m.content,m.provenance,m.session_id,m.origin,m.created_at,m.updated_at
+		 FROM memory_fts f JOIN memory m ON m.id=f.rowid
+		 WHERE memory_fts MATCH ? AND m.deleted=0 AND m.superseded_by IS NULL
+		   AND (?='' OR m.provenance=?)
+		 ORDER BY bm25(memory_fts), m.updated_at DESC, m.id DESC LIMIT ?`, query, provenance, provenance, limit)
 	if err != nil {
 		return nil, err
 	}

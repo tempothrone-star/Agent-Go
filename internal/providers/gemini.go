@@ -185,15 +185,16 @@ func (p *Gemini) Stream(ctx context.Context, req Request) (Stream, error) {
 		resp.Body.Close()
 		return nil, &APIError{
 			Provider: p.name, StatusCode: resp.StatusCode,
-			Message:      strings.TrimSpace(string(msg)),
+			Message:      redactProviderError(string(msg), p.apiKey),
 			RetryAfterMS: parseRetryAfter(resp.Header.Get("Retry-After")),
 		}
 	}
-	return &geminiStream{name: p.name, sse: newSSEReader(resp.Body)}, nil
+	return &geminiStream{name: p.name, apiKey: p.apiKey, sse: newSSEReader(resp.Body)}, nil
 }
 
 type geminiStream struct {
 	name       string
+	apiKey     string
 	sse        *sseReader
 	usage      *Usage
 	closed     bool
@@ -223,7 +224,7 @@ func (s *geminiStream) Next() (*Delta, error) {
 			continue
 		}
 		if ev.Error != nil {
-			return nil, &APIError{Provider: s.name, StatusCode: ev.Error.Code, Message: ev.Error.Message}
+			return nil, &APIError{Provider: s.name, StatusCode: ev.Error.Code, Message: redactProviderError(ev.Error.Message, s.apiKey)}
 		}
 		if ev.UsageMetadata != nil {
 			s.usage = &Usage{

@@ -12,7 +12,10 @@ package memory
 import (
 	"fmt"
 	"io"
+	"slices"
+	"strings"
 	"time"
+	"unicode"
 
 	"github.com/tempothrone-star/Agent-Go/internal/config"
 	"github.com/tempothrone-star/Agent-Go/internal/storage"
@@ -91,47 +94,41 @@ func (m *Manager) Recall(query string, limit int) ([]storage.MemoryEntry, error)
 	return m.store.SearchMemory(query, limit)
 }
 
-// RecallFromHistory derives a cheap query from the last user message
-// (first N salient tokens) — still rule-based, no model involvement.
+// RecallFromHistory ranks user-authored memory by matching keywords from
+// the last user message.
 func (m *Manager) RecallFromHistory(lastUserMessage string, limit int) ([]storage.MemoryEntry, error) {
-	return m.Recall(extractKeywords(lastUserMessage), limit)
+	if m.store == nil || !m.cfg.Enabled {
+		return nil, nil
+	}
+	return m.store.SearchOwnerMemory(extractKeywords(lastUserMessage), limit)
 }
 
-// extractKeywords picks the longest few whitespace tokens (cheap salience
-// proxy). O(n log n) on message length, allocation bounded by output.
-func extractKeywords(s string) string {
-	const maxKeywords = 6
-	words := make([]string, 0, 16)
-	start := -1
-	for i := 0; i <= len(s); i++ {
-		if i == len(s) || s[i] == ' ' || s[i] == '\n' || s[i] == '\t' || s[i] == ',' || s[i] == '.' || s[i] == '!' || s[i] == '?' || s[i] == ';' {
-			if start >= 0 {
-				w := s[start:i]
-				if len(w) >= 4 {
-					words = append(words, w)
-				}
-				start = -1
-			}
-		} else if start < 0 {
-			start = i
+func extractKeywords(s string) []string {
+	const maxKeywords = 8
+	words := make([]string, 0, maxKeywords)
+	for word := range strings.FieldsFuncSeq(s, func(r rune) bool {
+		return !unicode.IsLetter(r) && !unicode.IsNumber(r)
+	}) {
+		if len(word) < 2 || len(word) > 64 {
+			continue
+		}
+		word = strings.ToLower(word)
+		switch word {
+		case "an", "and", "are", "can", "could", "do", "does", "for", "from",
+			"have", "how", "in", "is", "it", "me", "my", "of", "on", "or", "our",
+			"please", "tell", "that", "the", "this", "to", "was", "what", "when",
+			"where", "which", "who", "will", "with", "would", "you", "your":
+			continue
+		}
+		if slices.Contains(words, word) {
+			continue
+		}
+		words = append(words, word)
+		if len(words) == maxKeywords {
+			break
 		}
 	}
-	// prefer longer words (more likely to be salient)
-	out := ""
-	n := 0
-	for i := 0; i < len(words) && n < maxKeywords; i++ {
-		// simple: take words in order of appearance but cap length
-		w := words[i]
-		if len(w) > 40 {
-			w = w[:40]
-		}
-		if out != "" {
-			out += " "
-		}
-		out += w
-		n++
-	}
-	return out
+	return words
 }
 
 // Forget soft-deletes an entry (user-visible inspection first, §7).

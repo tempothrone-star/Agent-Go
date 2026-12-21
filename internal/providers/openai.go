@@ -168,29 +168,53 @@ func (p *OpenAI) Stream(ctx context.Context, req Request) (Stream, error) {
 		resp.Body.Close()
 		return nil, &APIError{
 			Provider: p.name, StatusCode: resp.StatusCode,
-			Message:      strings.TrimSpace(string(msg)),
+			Message:      redactProviderError(string(msg), p.apiKey),
 			RetryAfterMS: parseRetryAfter(resp.Header.Get("Retry-After")),
 		}
 	}
-	return &openAIStream{name: p.name, sse: newSSEReader(resp.Body), pending: map[int]*ToolCall{}}, nil
+	return &openAIStream{name: p.name, apiKey: p.apiKey, ctx: ctx, sse: newSSEReader(resp.Body), pending: map[int]*ToolCall{}}, nil
 }
 
 type openAIStream struct {
-	name    string
-	sse     *sseReader
-	pending map[int]*ToolCall
-	usage   *Usage
-	emitted bool
-	closed  bool
+	name         string
+	apiKey       string
+	ctx          context.Context
+	sse          *sseReader
+	pending      map[int]*ToolCall
+	finishReason string
+	usage        *Usage
+	emitted      bool
+	closed       bool
 }
 
 func (s *openAIStream) Next() (*Delta, error) {
 	for {
 		data, err := s.sse.nextEvent()
 		if err != nil {
+			if ctxErr := s.ctx.Err(); ctxErr != nil {
+				return nil, ctxErr
+			}
 			if err == io.EOF {
-				// Flush any assembled tool calls first.
+				if !s.sse.done && s.finishReason == "" {
+					return nil, fmt.Errorf("%s: stream ended before completion: %w", s.name, io.ErrUnexpectedEOF)
+				}
+				switch s.finishReason {
+				case "length":
+					return nil, fmt.Errorf("%s: completion reached its output token limit", s.name)
+				case "content_filter":
+					return nil, fmt.Errorf("%s: completion stopped by the provider's content filter", s.name)
+				}
+				// Emit calls only after the provider has completed the stream.
 				if tc := s.popToolCall(); tc != nil {
+					if tc.ID == "" || tc.Name == "" {
+						return nil, fmt.Errorf("%s: incomplete tool call", s.name)
+					}
+					if strings.TrimSpace(tc.Arguments) == "" {
+						tc.Arguments = "{}"
+					}
+					if !json.Valid([]byte(tc.Arguments)) {
+						return nil, fmt.Errorf("%s: invalid tool call arguments", s.name)
+					}
 					return &Delta{Kind: DeltaToolCall, ToolCall: tc}, nil
 				}
 				if s.usage != nil && !s.emitted {
@@ -205,7 +229,7 @@ func (s *openAIStream) Next() (*Delta, error) {
 			continue // tolerate keep-alives / non-JSON lines
 		}
 		if ev.Error != nil {
-			return nil, &APIError{Provider: s.name, StatusCode: 400, Message: ev.Error.Message}
+			return nil, &APIError{Provider: s.name, StatusCode: 400, Message: redactProviderError(ev.Error.Message, s.apiKey)}
 		}
 		if ev.Usage != nil {
 			s.usage = &Usage{PromptTokens: ev.Usage.PromptTokens, CompletionTokens: ev.Usage.CompletionTokens}
@@ -238,14 +262,11 @@ func (s *openAIStream) Next() (*Delta, error) {
 				}
 				cur.Arguments += tc.Function.Arguments
 			}
+			if ch.FinishReason != "" {
+				s.finishReason = ch.FinishReason
+			}
 			if ch.Delta.Content != "" {
 				return &Delta{Kind: DeltaText, Text: ch.Delta.Content}, nil
-			}
-			if ch.FinishReason == "tool_calls" {
-				if tc := s.popToolCall(); tc != nil {
-					// Return first flushed call; rest on subsequent Next.
-					return &Delta{Kind: DeltaToolCall, ToolCall: tc}, nil
-				}
 			}
 		}
 	}

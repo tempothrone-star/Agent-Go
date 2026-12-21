@@ -3,6 +3,7 @@ package providers
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -131,6 +132,78 @@ func TestOpenAIToolCallAssembly(t *testing.T) {
 	}
 }
 
+func TestOpenAIRequiresCompletedStream(t *testing.T) {
+	tests := []struct {
+		name string
+		data string
+		want error
+	}{
+		{
+			name: "truncated response",
+			data: `{"choices":[{"delta":{"tool_calls":[{"index":0,"id":"unfinished","function":{"name":"math_statistics","arguments":"{"}}]}}]}`,
+			want: io.ErrUnexpectedEOF,
+		},
+		{
+			name: "explicit finish without sentinel",
+			data: `{"choices":[{"delta":{},"finish_reason":"stop"}]}`,
+			want: io.EOF,
+		},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			stream := &openAIStream{
+				name:    "mock",
+				ctx:     context.Background(),
+				sse:     newSSEReader(io.NopCloser(strings.NewReader("data: " + test.data + "\n\n"))),
+				pending: map[int]*ToolCall{},
+			}
+			delta, err := stream.Next()
+			if delta != nil || !errors.Is(err, test.want) {
+				t.Fatalf("delta = %v, error = %v, want no delta and %v", delta, err, test.want)
+			}
+		})
+	}
+}
+
+func TestOpenAIRejectsOutputLimitAndRedactsProviderErrors(t *testing.T) {
+	const apiKey = "test-key-sentinel"
+	srv := sseServer(t, func(w http.ResponseWriter, r *http.Request) {
+		switch r.Header.Get("X-Test-Case") {
+		case "http":
+			w.WriteHeader(http.StatusUnauthorized)
+			fmt.Fprint(w, "rejected credential "+apiKey)
+		case "stream":
+			fmt.Fprintf(w, "data: {\"error\":{\"message\":\"rejected credential %s\"}}\n\n", apiKey)
+		default:
+			fmt.Fprint(w, "data: {\"choices\":[{\"delta\":{\"content\":\"partial\"},\"finish_reason\":\"length\"}]}\n\ndata: [DONE]\n\n")
+		}
+	})
+	defer srv.Close()
+	for _, test := range []string{"http", "stream", "length"} {
+		t.Run(test, func(t *testing.T) {
+			p := NewOpenAI("mock", srv.URL, apiKey, map[string]string{"X-Test-Case": test})
+			stream, err := p.Stream(context.Background(), Request{Model: "m"})
+			if err == nil {
+				defer stream.Close()
+				if test == "length" {
+					delta, nextErr := stream.Next()
+					if nextErr != nil || delta.Text != "partial" {
+						t.Fatalf("first delta = %v, error = %v", delta, nextErr)
+					}
+				}
+				_, err = stream.Next()
+			}
+			want := "[redacted]"
+			if test == "length" {
+				want = "output token limit"
+			}
+			if err == nil || !strings.Contains(err.Error(), want) || strings.Contains(err.Error(), apiKey) {
+				t.Fatalf("expected a sanitized %s error", test)
+			}
+		})
+	}
+}
+
 func TestOpenAIErrorClassification(t *testing.T) {
 	srv := sseServer(t, func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Retry-After", "2")
@@ -227,6 +300,10 @@ func TestStreamContextCancel(t *testing.T) {
 	srv := sseServer(t, func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "text/event-stream")
 		fmt.Fprint(w, `data: {"choices":[{"index":0,"delta":{"content":"x"}}]}`+"\n\n")
+		if err := http.NewResponseController(w).Flush(); err != nil {
+			t.Errorf("flush response: %v", err)
+			return
+		}
 		// Never finish; keep the connection open.
 		select {
 		case <-r.Context().Done():
@@ -250,11 +327,7 @@ func TestStreamContextCancel(t *testing.T) {
 	for {
 		_, err := s.Next()
 		if err != nil {
-			// The transport may surface either the context error or EOF
-			// (server closes first); the engine distinguishes cancellation
-			// via ctx.Err(), so both are acceptable here.
-			if err == context.Canceled || err == io.EOF ||
-				strings.Contains(err.Error(), "context canceled") {
+			if errors.Is(err, context.Canceled) {
 				return
 			}
 			t.Fatalf("got %v, want cancellation", err)

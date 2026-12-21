@@ -1,11 +1,14 @@
 package providers
 
 import (
+	"context"
 	"fmt"
 	"os"
 	"sort"
 	"strings"
 	"sync"
+
+	"github.com/tempothrone-star/Agent-Go/internal/scheduler"
 )
 
 // EndpointSpec describes one configured provider endpoint. It is plain
@@ -28,6 +31,8 @@ type EndpointSpec struct {
 	Headers map[string]string `json:"headers,omitempty"`
 	// Models advertised for this endpoint (model picker).
 	Models []string `json:"models,omitempty"`
+	// RequestsPerMinute paces provider attempts within this process. Zero disables it.
+	RequestsPerMinute int `json:"requests_per_minute,omitempty"`
 	// StreamUsage requests usage in the final stream chunk. nil = default
 	// per kind (openai-compatible: true; others: false).
 	StreamUsage *bool `json:"stream_usage,omitempty"`
@@ -78,6 +83,9 @@ func (r *Registry) Register(name string, spec EndpointSpec) error {
 	}
 	if strings.TrimSpace(name) == "" {
 		return fmt.Errorf("providers: empty endpoint name")
+	}
+	if spec.RequestsPerMinute < 0 {
+		return fmt.Errorf("providers: requests_per_minute for %q must be non-negative", name)
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -141,6 +149,9 @@ func (r *Registry) Get(name string) (Provider, error) {
 	default:
 		return nil, fmt.Errorf("providers: unhandled kind %q", spec.Kind)
 	}
+	if spec.RequestsPerMinute > 0 {
+		p = pacedProvider{Provider: p, requests: scheduler.NewRequestBucket(spec.RequestsPerMinute)}
+	}
 
 	r.mu.Lock()
 	// Another goroutine may have built it meanwhile; keep first.
@@ -151,6 +162,18 @@ func (r *Registry) Get(name string) (Provider, error) {
 	r.built[name] = p
 	r.mu.Unlock()
 	return p, nil
+}
+
+type pacedProvider struct {
+	Provider
+	requests *scheduler.Bucket
+}
+
+func (p pacedProvider) Stream(ctx context.Context, req Request) (Stream, error) {
+	if err := p.requests.Wait(ctx, 1); err != nil {
+		return nil, err
+	}
+	return p.Provider.Stream(ctx, req)
 }
 
 // apiKey resolves an endpoint's key: literal > env > credential store.

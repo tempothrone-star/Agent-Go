@@ -8,5 +8,6 @@
 benchmarks/results/*.raw
 # data
 .agentgo/
+/api.env
 # editor
 *.swp

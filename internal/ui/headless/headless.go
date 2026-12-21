@@ -56,19 +56,29 @@ func Run(ctx context.Context, a *app.App, opts Options) error {
 	if in == nil {
 		in = os.Stdin
 	}
-	sc := bufio.NewScanner(in)
-	sc.Buffer(make([]byte, 0, 64*1024), 1<<20)
+	readCtx, stopReading := context.WithCancel(ctx)
+	defer stopReading()
+	lines := scanLines(readCtx, in)
 	if !opts.JSON {
 		fmt.Fprintln(os.Stdout, "agentgo (headless) — type a message, Ctrl-D to exit")
 	}
+	failed := 0
+inputLoop:
 	for {
-		if ctx.Err() != nil {
-			break
+		var next inputLine
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case value, ok := <-lines:
+			if !ok {
+				break inputLoop
+			}
+			next = value
 		}
-		if !sc.Scan() {
-			break
+		if next.err != nil {
+			return next.err
 		}
-		line := strings.TrimSpace(sc.Text())
+		line := strings.TrimSpace(next.text)
 		if line == "" {
 			continue
 		}
@@ -83,10 +93,50 @@ func Run(ctx context.Context, a *app.App, opts Options) error {
 			continue
 		}
 		if err := runTurn(line); err != nil {
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
+			failed++
 			fmt.Fprintf(os.Stderr, "error: %v\n", err)
 		}
 	}
-	return sc.Err()
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if failed > 0 {
+		return fmt.Errorf("%d headless turn(s) failed", failed)
+	}
+	return nil
+}
+
+type inputLine struct {
+	text string
+	err  error
+}
+
+// An arbitrary io.Reader may block in Read until its owner closes it.
+// Keep that read separate so it cannot delay CLI shutdown.
+func scanLines(ctx context.Context, in io.Reader) <-chan inputLine {
+	lines := make(chan inputLine)
+	go func() {
+		defer close(lines)
+		sc := bufio.NewScanner(in)
+		sc.Buffer(make([]byte, 0, 64*1024), 1<<20)
+		for sc.Scan() {
+			select {
+			case <-ctx.Done():
+				return
+			case lines <- inputLine{text: sc.Text()}:
+			}
+		}
+		if err := sc.Err(); err != nil {
+			select {
+			case <-ctx.Done():
+			case lines <- inputLine{err: err}:
+			}
+		}
+	}()
+	return lines
 }
 
 func appTurn(opts Options, input string) core.TurnRequest {

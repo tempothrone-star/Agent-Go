@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 )
 
 // Role mirrors chat roles across providers.
@@ -109,6 +110,13 @@ type APIError struct {
 
 func (e *APIError) Error() string {
 	return fmt.Sprintf("%s: HTTP %d: %s", e.Provider, e.StatusCode, e.Message)
+}
+
+func redactProviderError(message, apiKey string) string {
+	if apiKey != "" {
+		message = strings.ReplaceAll(message, apiKey, "[redacted]")
+	}
+	return strings.TrimSpace(message)
 }
 
 // Temporary reports whether the error is worth retrying with backoff
