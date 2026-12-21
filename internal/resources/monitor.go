@@ -20,21 +20,21 @@ type Sample = events.ResourceSampleData
 // never imports core/storage/modules (avoids import cycles and keeps the
 // monitor dependency-free).
 type External struct {
-	DBBytes      func() uint64
-	CacheBytes   func() uint64
-	QueueDepth   func() int
-	ActiveTurns  func() int
+	DBBytes       func() uint64
+	CacheBytes    func() uint64
+	QueueDepth    func() int
+	ActiveTurns   func() int
 	LoadedModules func() int
-	WASMMemBytes func() uint64
+	WASMMemBytes  func() uint64
 }
 
 // Config controls sampling cadence.
 type Config struct {
-	ActiveInterval  time.Duration // during conversation activity
-	IdleInterval    time.Duration // after sustained inactivity
-	HistorySize     int           // retained samples for percentiles
-	IdleAfterTicks  int           // active ticks without activity -> idle
-	CPUCount        float64       // for CPU percent; 0 = NumCPU
+	ActiveInterval time.Duration // during conversation activity
+	IdleInterval   time.Duration // after sustained inactivity
+	HistorySize    int           // retained samples for percentiles
+	IdleAfterTicks int           // active ticks without activity -> idle
+	CPUCount       float64       // for CPU percent; 0 = NumCPU
 }
 
 func (c *Config) withDefaults() Config {
@@ -60,18 +60,18 @@ func (c *Config) withDefaults() Config {
 // Monitor owns exactly one sampling goroutine (no busy-wait, no per-gauge
 // goroutines). All readings are O(1) file reads or runtime counters.
 type Monitor struct {
-	cfg      Config
-	bus      *events.Bus
-	ext      External
-	stop     chan struct{}
-	done     chan struct{}
-	stopped  atomic.Bool
+	cfg     Config
+	bus     *events.Bus
+	ext     External
+	stop    chan struct{}
+	done    chan struct{}
+	stopped atomic.Bool
 
-	activity atomic.Int64 // decremented implicitly by tick; bumped by RecordActivity
+	activity atomic.Int64  // decremented implicitly by tick; bumped by RecordActivity
 	lastCPU  atomic.Uint64 // combined utime+stime ticks
 
-	latMs   *ring // provider latency ms
-	tokens  *ring // tokens per active minute (derived per tick)
+	latMs  *ring // provider latency ms
+	tokens *ring // tokens per active minute (derived per tick)
 
 	mu     sync.Mutex
 	latest Sample
@@ -80,12 +80,12 @@ type Monitor struct {
 // New creates a monitor. Call Start to begin sampling.
 func New(bus *events.Bus, cfg Config, ext External) *Monitor {
 	return &Monitor{
-		cfg:  cfg.withDefaults(),
-		bus:  bus,
-		ext:  ext,
-		stop: make(chan struct{}),
-		done: make(chan struct{}),
-		latMs: newRing(cfg.HistorySize),
+		cfg:    cfg.withDefaults(),
+		bus:    bus,
+		ext:    ext,
+		stop:   make(chan struct{}),
+		done:   make(chan struct{}),
+		latMs:  newRing(cfg.HistorySize),
 		tokens: newRing(cfg.HistorySize),
 	}
 }
@@ -160,15 +160,15 @@ func (m *Monitor) sample() Sample {
 	runtime.ReadMemStats(&ms) // brief stop-the-world; acceptable at >=1s cadence
 
 	s := Sample{
-		HeapAlloc:    ms.HeapAlloc,
-		HeapSys:      ms.HeapSys,
-		Goroutines:   runtime.NumGoroutine(),
-		ActiveTurns:  gauge(m.ext.ActiveTurns),
+		HeapAlloc:     ms.HeapAlloc,
+		HeapSys:       ms.HeapSys,
+		Goroutines:    runtime.NumGoroutine(),
+		ActiveTurns:   gauge(m.ext.ActiveTurns),
 		LoadedModules: gauge(m.ext.LoadedModules),
-		WASMMemBytes: gauge64(m.ext.WASMMemBytes),
-		DBBytes:      gauge64(m.ext.DBBytes),
-		CacheBytes:   gauge64(m.ext.CacheBytes),
-		QueueDepth:   gauge(m.ext.QueueDepth),
+		WASMMemBytes:  gauge64(m.ext.WASMMemBytes),
+		DBBytes:       gauge64(m.ext.DBBytes),
+		CacheBytes:    gauge64(m.ext.CacheBytes),
+		QueueDepth:    gauge(m.ext.QueueDepth),
 		ProviderP50Ms: m.latMs.percentile(50),
 		ProviderP95Ms: m.latMs.percentile(95),
 	}

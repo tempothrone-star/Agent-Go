@@ -1,0 +1,64 @@
+# Changelog
+
+All notable changes to this project are documented here. Format loosely
+follows [Keep a Changelog](https://keepachangelog.com/); versions are
+pre-1.0 until the release checklist in ROADMAP.md completes.
+
+## [Unreleased]
+
+### Added
+
+- **Phase 1 — research**: competitor analysis (Hermes Agent, OpenClaw)
+  and decisions D1–D12 (`docs/phase1-research.md`).
+- **Core engine** (`internal/core`): single turn execution path with
+  streaming, per-session cancellation, retries (exponential backoff +
+  jitter, Retry-After), token accounting, tool loop, opportunistic
+  compaction.
+- **Providers** (`internal/providers`): unified interface; OpenAI,
+  Anthropic, Gemini wire formats; OpenRouter/Ollama/LM Studio via the
+  OpenAI-compatible path; SSE parsing with usage and streamed tool calls.
+- **Storage** (`internal/storage`): SQLite WAL store for sessions,
+  messages (immutable originals + summaries), usage, audit, memory with
+  FTS5 (LIKE fallback).
+- **Memory** (`internal/memory`): working cache (LRU by bytes),
+  short-term, long-term recall with provenance filtering; `agent_remember`
+  builtin tool with approval-required policy.
+- **Context** (`internal/context`): ≈4-bytes/token estimation,
+  newest-first budgeted assembly, summary markers.
+- **Modules** (`internal/modules`): versioned manifests, native Go
+  modules (math/text/data, default-on), WASI wasm sandbox via wazero
+  (memory/wall/output caps, SHA-256 integrity, default-off),
+  single permissioned `Execute` choke point.
+- **Security** (`internal/security`): policy precedence
+  deny > auto-allow > prompt/deny/allow, approvers (interactive,
+  deny-all, allow-all), audit log, credential store (keyring + file),
+  injection-resistant system prompt.
+- **UIs**: headless (one-shot/interactive/NDJSON), TUI (Bubble Tea:
+  sessions, streaming, permissions, modules, memory, audit, settings),
+  desktop GUI (Gio, light/dark, permission modal) behind `-tags
+  desktopgui`.
+- **Resources** (`internal/resources`, `internal/scheduler`): RSS/CPU/
+  token/latency monitor with active/idle cadence; token bucket; bounded
+  task scheduler; bounded event bus with drop counters.
+- **CLI** (`cmd/agentgo`): chat, headless, gui, modules, memory,
+  sessions, credentials, doctor, version.
+- **Tests**: unit + integration across all core packages; fuzz targets
+  (config load, SSE reader, manifest parse); race-tested packages;
+  end-to-end engine tests against mocked LLM (stream, tool loop,
+  deny/allow, retry, cancellation, session continuity).
+- **Benchmarks**: micro suite + end-to-end overhead harness; idle
+  resource script — measured 11 MiB RSS / 0 % idle CPU / 8 ms startup.
+- **WASI demo module** `wordcount` + `scripts/wasm.sh` (TinyGo-first,
+  Go wasip1 fallback) with manifest integrity.
+- **Docs**: README, architecture, configuration, security, building,
+  dependencies, benchmark plan, changelog, roadmap, MIT license.
+- **CI**: fmt/vet/test/race/fuzz-seed/wasm/idle-workflow.
+
+### Known limitations
+
+- Cross-system benchmark numbers (Hermes, OpenClaw) pending Phase 5 runs.
+- Token counting is heuristic, not provider BPE.
+- WASI demo built with Go wasip1 (TinyGo unavailable in the build
+  sandbox); sources are TinyGo-compatible.
+- Linux GUI build requires system SDKs (documented); default builds do
+  not.

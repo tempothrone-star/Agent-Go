@@ -145,9 +145,14 @@ func Open(opts Options) (*App, error) {
 		ActiveInterval: time.Duration(cfg.Monitor.ActiveIntervalMs) * time.Millisecond,
 		IdleInterval:   time.Duration(cfg.Monitor.IdleIntervalMs) * time.Millisecond,
 	}, resources.External{
-		DBBytes:       func() uint64 { return uint64(store.FileSize()) },
-		CacheBytes:    func() uint64 { return uint64(mem.WorkingUsed()) },
-		ActiveTurns:   func() int { if engine != nil { return engine.ActiveTurns() }; return 0 },
+		DBBytes:    func() uint64 { return uint64(store.FileSize()) },
+		CacheBytes: func() uint64 { return uint64(mem.WorkingUsed()) },
+		ActiveTurns: func() int {
+			if engine != nil {
+				return engine.ActiveTurns()
+			}
+			return 0
+		},
 		LoadedModules: func() int { n, _, _ := mods.Stats(); return n },
 	})
 

@@ -82,12 +82,12 @@ type TurnStarted struct {
 
 // TurnFinished reports completed turn statistics.
 type TurnFinished struct {
-	SessionID      string
-	CompletionID   string
-	PromptTokens   int
+	SessionID        string
+	CompletionID     string
+	PromptTokens     int
 	CompletionTokens int
-	Duration       time.Duration
-	Iterations     int
+	Duration         time.Duration
+	Iterations       int
 }
 
 // ToolCallData reports a module invocation decision.
@@ -115,27 +115,27 @@ type PermissionDecisionData struct {
 
 // ResourceSampleData is a snapshot from the resource monitor.
 type ResourceSampleData struct {
-	RSSBytes       uint64
-	PSSBytes       uint64
-	HeapAlloc      uint64
-	HeapSys        uint64
-	Goroutines     int
-	CPUPercent     float64
-	GCPauseMs      float64
-	DBBytes        uint64
-	CacheBytes     uint64
-	QueueDepth     int
-	ActiveTurns    int
-	LoadedModules  int
-	WASMMemBytes   uint64
-	ProviderP50Ms  float64
-	ProviderP95Ms  float64
-	TokensPerMin   float64
+	RSSBytes      uint64
+	PSSBytes      uint64
+	HeapAlloc     uint64
+	HeapSys       uint64
+	Goroutines    int
+	CPUPercent    float64
+	GCPauseMs     float64
+	DBBytes       uint64
+	CacheBytes    uint64
+	QueueDepth    int
+	ActiveTurns   int
+	LoadedModules int
+	WASMMemBytes  uint64
+	ProviderP50Ms float64
+	ProviderP95Ms float64
+	TokensPerMin  float64
 }
 
 // ErrorData carries a user-visible error.
 type ErrorData struct {
-	Message string
+	Message   string
 	Temporary bool
 }
 

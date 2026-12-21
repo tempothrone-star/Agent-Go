@@ -17,16 +17,16 @@ import (
 
 // Task is a scheduled callback.
 type Task struct {
-	ID   string
-	At   time.Time
-	Fn   func(ctx context.Context)
+	ID string
+	At time.Time
+	Fn func(ctx context.Context)
 	// Period, when > 0, reschedules the task at At+Period after run.
 	Period time.Duration
 }
 
 type taskHeap []*Task
 
-func (h taskHeap) Len() int { return len(h) }
+func (h taskHeap) Len() int           { return len(h) }
 func (h taskHeap) Less(i, j int) bool { return h[i].At.Before(h[j].At) }
 func (h taskHeap) Swap(i, j int)      { h[i], h[j] = h[j], h[i] }
 func (h *taskHeap) Push(x any)        { *h = append(*h, x.(*Task)) }
@@ -44,21 +44,21 @@ var ErrStopped = errors.New("scheduler: stopped")
 
 // Scheduler runs due tasks on a single goroutine.
 type Scheduler struct {
-	mu     sync.Mutex
-	tasks  taskHeap
-	byID   map[string]*Task
-	timer  *time.Timer
-	wake   chan struct{}
-	stop   chan struct{}
-	done   chan struct{}
-	ctx    context.Context
-	cancel context.CancelFunc
-	nextID int
+	mu      sync.Mutex
+	tasks   taskHeap
+	byID    map[string]*Task
+	timer   *time.Timer
+	wake    chan struct{}
+	stop    chan struct{}
+	done    chan struct{}
+	ctx     context.Context
+	cancel  context.CancelFunc
+	nextID  int
 	stopped bool
 	// maxConcurrent bounds task goroutines (bounded worker pool, §10).
 	sem chan struct{}
-	wg   sync.WaitGroup
-	now  func() time.Time
+	wg  sync.WaitGroup
+	now func() time.Time
 }
 
 // New creates a scheduler allowing up to maxConcurrent concurrent tasks.
@@ -68,14 +68,14 @@ func New(maxConcurrent int) *Scheduler {
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	return &Scheduler{
-		byID:  map[string]*Task{},
-		wake:  make(chan struct{}, 1),
-		stop:  make(chan struct{}),
-		done:  make(chan struct{}),
-		ctx:   ctx,
+		byID:   map[string]*Task{},
+		wake:   make(chan struct{}, 1),
+		stop:   make(chan struct{}),
+		done:   make(chan struct{}),
+		ctx:    ctx,
 		cancel: cancel,
-		sem:   make(chan struct{}, maxConcurrent),
-		now:   time.Now,
+		sem:    make(chan struct{}, maxConcurrent),
+		now:    time.Now,
 	}
 }
 
@@ -345,7 +345,7 @@ func Backoff(n int, base, cap time.Duration) time.Duration {
 	// full-ish jitter: [d/2, d]
 	var rb [8]byte
 	_, _ = rand.Read(rb[:])
-	frac := mrand.New(mrand.NewSource(int64(rb[0])<<56|1)).Float64()
+	frac := mrand.New(mrand.NewSource(int64(rb[0])<<56 | 1)).Float64()
 	half := d / 2
 	return half + time.Duration(frac*float64(half))
 }

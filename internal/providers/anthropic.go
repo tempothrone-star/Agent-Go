@@ -38,13 +38,13 @@ func NewAnthropic(name, baseURL, apiKey string, extraHeaders map[string]string) 
 func (p *Anthropic) Name() string { return p.name }
 
 type anthropicRequest struct {
-	Model         string             `json:"model"`
-	Messages      []anthropicMessage `json:"messages"`
-	System        any                `json:"system,omitempty"`
-	Tools         []anthropicTool    `json:"tools,omitempty"`
-	MaxTokens     int                `json:"max_tokens"`
-	Temperature   *float64           `json:"temperature,omitempty"`
-	Stream        bool               `json:"stream"`
+	Model       string             `json:"model"`
+	Messages    []anthropicMessage `json:"messages"`
+	System      any                `json:"system,omitempty"`
+	Tools       []anthropicTool    `json:"tools,omitempty"`
+	MaxTokens   int                `json:"max_tokens"`
+	Temperature *float64           `json:"temperature,omitempty"`
+	Stream      bool               `json:"stream"`
 }
 
 type anthropicMessage struct {
@@ -54,14 +54,14 @@ type anthropicMessage struct {
 
 // anthropicBC is a content block (text, tool_use, tool_result).
 type anthropicBC struct {
-	Type      string          `json:"type"`
-	Text      string          `json:"text,omitempty"`
-	ID        string          `json:"id,omitempty"`
-	Name      string          `json:"name,omitempty"`
-	Input     json.RawMessage `json:"input,omitempty"`
-	ToolUseID string          `json:"tool_use_id,omitempty"`
-	Content   string          `json:"content,omitempty"`
-	CacheControl *cacheCtl    `json:"cache_control,omitempty"`
+	Type         string          `json:"type"`
+	Text         string          `json:"text,omitempty"`
+	ID           string          `json:"id,omitempty"`
+	Name         string          `json:"name,omitempty"`
+	Input        json.RawMessage `json:"input,omitempty"`
+	ToolUseID    string          `json:"tool_use_id,omitempty"`
+	Content      string          `json:"content,omitempty"`
+	CacheControl *cacheCtl       `json:"cache_control,omitempty"`
 }
 
 type cacheCtl struct {
@@ -85,10 +85,10 @@ type anthropicStreamEvent struct {
 		} `json:"usage"`
 	} `json:"message,omitempty"`
 	ContentBlock *struct {
-		Type  string `json:"type"`
-		ID    string `json:"id,omitempty"`
-		Name  string `json:"name,omitempty"`
-		Text  string `json:"text,omitempty"`
+		Type string `json:"type"`
+		ID   string `json:"id,omitempty"`
+		Name string `json:"name,omitempty"`
+		Text string `json:"text,omitempty"`
 	} `json:"content_block,omitempty"`
 	Delta *struct {
 		Type        string `json:"type"`
@@ -215,12 +215,12 @@ func (p *Anthropic) Stream(ctx context.Context, req Request) (Stream, error) {
 }
 
 type anthropicStream struct {
-	name    string
-	sse     *sseReader
-	toolIdx map[int]*ToolCall
-	usage   Usage
+	name         string
+	sse          *sseReader
+	toolIdx      map[int]*ToolCall
+	usage        Usage
 	usageEmitted bool
-	closed  bool
+	closed       bool
 }
 
 func (s *anthropicStream) Next() (*Delta, error) {

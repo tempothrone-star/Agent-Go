@@ -32,9 +32,9 @@ type Store struct {
 	hasFTS bool
 
 	// sizeCache avoids stat() on every monitor tick.
-	sizeMu   sync.Mutex
-	sizeAt   time.Time
-	sizeVal  int64
+	sizeMu  sync.Mutex
+	sizeAt  time.Time
+	sizeVal int64
 }
 
 // Open opens (and migrates) the database at path. The parent directory is

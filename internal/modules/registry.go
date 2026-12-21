@@ -45,10 +45,10 @@ type Options struct {
 // Info is the registry view shown in module management UIs.
 type Info struct {
 	Manifest
-	Enabled    bool     `json:"enabled"`
-	Broken     string   `json:"broken,omitempty"` // integrity/validation error
-	Functions  []string `json:"functions"`
-	Source     string   `json:"source"` // "native" | "wasm:<path>"
+	Enabled   bool     `json:"enabled"`
+	Broken    string   `json:"broken,omitempty"` // integrity/validation error
+	Functions []string `json:"functions"`
+	Source    string   `json:"source"` // "native" | "wasm:<path>"
 }
 
 // Result is one execution outcome.

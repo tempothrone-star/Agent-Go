@@ -57,7 +57,7 @@ type Assembly struct {
 
 // Assembler builds assemblies for sessions.
 type Assembler struct {
-	store  *storage.Store
+	store    *storage.Store
 	pageSize int
 }
 

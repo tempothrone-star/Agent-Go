@@ -53,11 +53,11 @@ type streamOptions struct {
 }
 
 type openAIMessage struct {
-	Role       string          `json:"role"`
-	Content    string          `json:"content"`
+	Role       string           `json:"role"`
+	Content    string           `json:"content"`
 	ToolCalls  []openAIToolCall `json:"tool_calls,omitempty"`
-	ToolCallID string          `json:"tool_call_id,omitempty"`
-	ToolName   string          `json:"name,omitempty"`
+	ToolCallID string           `json:"tool_call_id,omitempty"`
+	ToolName   string           `json:"name,omitempty"`
 }
 
 type openAIToolCall struct {
@@ -71,8 +71,8 @@ type openAIToolCall struct {
 }
 
 type openAITool struct {
-	Type     string          `json:"type"`
-	Function openAIFunction  `json:"function"`
+	Type     string         `json:"type"`
+	Function openAIFunction `json:"function"`
 }
 
 type openAIFunction struct {
@@ -86,7 +86,7 @@ type openAIStreamEvent struct {
 	Choices []struct {
 		Index int `json:"index"`
 		Delta struct {
-			Content   string          `json:"content"`
+			Content   string           `json:"content"`
 			ToolCalls []openAIToolCall `json:"tool_calls"`
 		} `json:"delta"`
 		FinishReason string `json:"finish_reason"`

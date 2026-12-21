@@ -13,9 +13,9 @@ import (
 // building block for the OpenAI-compatible, Anthropic and Gemini clients.
 // Parsing is streaming (O(bytes)) — no full-body buffering (§9).
 type sseReader struct {
-	body    io.ReadCloser
-	sc      *bufio.Scanner
-	closer  func() error
+	body   io.ReadCloser
+	sc     *bufio.Scanner
+	closer func() error
 }
 
 func newSSEReader(body io.ReadCloser) *sseReader {

@@ -55,8 +55,8 @@ type Model struct {
 	width  int
 	height int
 
-	view     view
-	session  string
+	view       view
+	session    string
 	transcript []string
 	streaming  strings.Builder
 	streamOn   bool
@@ -77,11 +77,11 @@ type Model struct {
 	// permission overlay
 	pending *events.PermissionRequestData
 
-	sub    <-chan events.Event
+	sub       <-chan events.Event
 	cancelSub func()
 
 	status   string
-	errLine string
+	errLine  string
 	theme    theme
 	quitting bool
 
@@ -103,7 +103,7 @@ type theme struct {
 func themeFor(name string) theme {
 	if name == "light" {
 		return theme{
-			name: "light",
+			name:      "light",
 			primary:   lipgloss.NewStyle().Foreground(lipgloss.Color("27")).Bold(true),
 			secondary: lipgloss.NewStyle().Foreground(lipgloss.Color("30")),
 			dim:       lipgloss.NewStyle().Foreground(lipgloss.Color("244")),
@@ -113,7 +113,7 @@ func themeFor(name string) theme {
 		}
 	}
 	return theme{
-		name: "dark",
+		name:      "dark",
 		primary:   lipgloss.NewStyle().Foreground(lipgloss.Color("81")).Bold(true),
 		secondary: lipgloss.NewStyle().Foreground(lipgloss.Color("114")),
 		dim:       lipgloss.NewStyle().Foreground(lipgloss.Color("241")),
@@ -143,8 +143,8 @@ func New(a *app.App) Model {
 	m := Model{
 		app: a, hooks: h, input: ti, vp: vp,
 		sub: sub, cancelSub: cancel,
-		theme:    themeFor(a.Cfg.Theme),
-		status:   "ready",
+		theme:   themeFor(a.Cfg.Theme),
+		status:  "ready",
 		histIdx: -1,
 	}
 	// Interactive approval: publish request, block on user decision.

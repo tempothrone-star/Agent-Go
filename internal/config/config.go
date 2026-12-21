@@ -22,10 +22,10 @@ type Config struct {
 	// Providers maps endpoint name -> wire spec (lazy-built on use).
 	Providers map[string]providers.EndpointSpec `json:"providers"`
 
-	Context ContextConfig `json:"context"`
-	Limits  LimitsConfig  `json:"limits"`
-	Memory  MemoryConfig  `json:"memory"`
-	Monitor MonitorConfig `json:"monitor"`
+	Context  ContextConfig  `json:"context"`
+	Limits   LimitsConfig   `json:"limits"`
+	Memory   MemoryConfig   `json:"memory"`
+	Monitor  MonitorConfig  `json:"monitor"`
 	Security SecurityConfig `json:"security"`
 
 	// Theme is "dark" or "light" (UI preference).
@@ -50,10 +50,10 @@ type ContextConfig struct {
 
 // LimitsConfig bounds one turn's resource/API consumption (§4, §10).
 type LimitsConfig struct {
-	MaxTurnSeconds   int `json:"max_turn_seconds"`
-	MaxIterations    int `json:"max_iterations"`
-	MaxOutputTokens  int `json:"max_output_tokens"`
-	MaxRetries       int `json:"max_retries"`
+	MaxTurnSeconds  int `json:"max_turn_seconds"`
+	MaxIterations   int `json:"max_iterations"`
+	MaxOutputTokens int `json:"max_output_tokens"`
+	MaxRetries      int `json:"max_retries"`
 	// APITokensPerMinute is the provider-facing token bucket rate.
 	APITokensPerMinute int `json:"api_tokens_per_minute"`
 	// MaxModuleMs bounds one native/wasm module invocation.
@@ -62,7 +62,7 @@ type LimitsConfig struct {
 
 // MemoryConfig controls layered memory (§7).
 type MemoryConfig struct {
-	Enabled        bool `json:"enabled"`
+	Enabled         bool `json:"enabled"`
 	SemanticEnabled bool `json:"semantic_enabled"` // optional embeddings (off by default)
 	// RetentionDays: 0 = keep episodes forever; else soft-delete older.
 	RetentionDays int `json:"retention_days"`
@@ -112,26 +112,26 @@ func Default() *Config {
 		Provider: "openai",
 		Model:    "gpt-4o-mini",
 		Providers: map[string]providers.EndpointSpec{
-			"openai":    {Kind: "openai", BaseURL: "https://api.openai.com/v1", APIKeyEnv: "OPENAI_API_KEY", StreamUsage: &boolTrue},
-			"anthropic": {Kind: "anthropic", BaseURL: "https://api.anthropic.com", APIKeyEnv: "ANTHROPIC_API_KEY", Models: []string{"claude-sonnet-4-5", "claude-haiku-4-5"}},
-			"gemini":    {Kind: "gemini", BaseURL: "https://generativelanguage.googleapis.com", APIKeyEnv: "GEMINI_API_KEY", Models: []string{"gemini-2.5-flash", "gemini-2.5-pro"}},
+			"openai":     {Kind: "openai", BaseURL: "https://api.openai.com/v1", APIKeyEnv: "OPENAI_API_KEY", StreamUsage: &boolTrue},
+			"anthropic":  {Kind: "anthropic", BaseURL: "https://api.anthropic.com", APIKeyEnv: "ANTHROPIC_API_KEY", Models: []string{"claude-sonnet-4-5", "claude-haiku-4-5"}},
+			"gemini":     {Kind: "gemini", BaseURL: "https://generativelanguage.googleapis.com", APIKeyEnv: "GEMINI_API_KEY", Models: []string{"gemini-2.5-flash", "gemini-2.5-pro"}},
 			"openrouter": {Kind: "openai", BaseURL: "https://openrouter.ai/api/v1", APIKeyEnv: "OPENROUTER_API_KEY"},
-			"ollama":    {Kind: "openai", BaseURL: "http://127.0.0.1:11434/v1", Models: []string{}},
-			"lmstudio":  {Kind: "openai", BaseURL: "http://127.0.0.1:1234/v1"},
+			"ollama":     {Kind: "openai", BaseURL: "http://127.0.0.1:11434/v1", Models: []string{}},
+			"lmstudio":   {Kind: "openai", BaseURL: "http://127.0.0.1:1234/v1"},
 		},
 		Context: ContextConfig{
-			BudgetTokens:         8192,
-			SummaryTriggerRatio:  0.75,
-			EnablePromptCaching:  true,
-			RecallLimit:          8,
+			BudgetTokens:        8192,
+			SummaryTriggerRatio: 0.75,
+			EnablePromptCaching: true,
+			RecallLimit:         8,
 		},
 		Limits: LimitsConfig{
-			MaxTurnSeconds:      120,
-			MaxIterations:       8,
-			MaxOutputTokens:     4096,
-			MaxRetries:          4,
-			APITokensPerMinute:  60000,
-			MaxModuleMs:         5000,
+			MaxTurnSeconds:     120,
+			MaxIterations:      8,
+			MaxOutputTokens:    4096,
+			MaxRetries:         4,
+			APITokensPerMinute: 60000,
+			MaxModuleMs:        5000,
 		},
 		Memory: MemoryConfig{
 			Enabled:           true,
@@ -141,9 +141,9 @@ func Default() *Config {
 		},
 		Monitor: MonitorConfig{ActiveIntervalMs: 2000, IdleIntervalMs: 10000},
 		Security: SecurityConfig{
-			ApprovalMode:  "prompt",
-			AuditEnabled:  true,
-			Deny:          []string{"exec", "fs.write", "net.fetch"},
+			ApprovalMode: "prompt",
+			AuditEnabled: true,
+			Deny:         []string{"exec", "fs.write", "net.fetch"},
 		},
 		Theme: "dark",
 	}

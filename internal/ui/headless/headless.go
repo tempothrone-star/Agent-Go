@@ -24,7 +24,7 @@ type Options struct {
 	SessionID string
 	Model     string
 	Provider  string
-	JSON      bool   // NDJSON event stream instead of plain text
+	JSON      bool // NDJSON event stream instead of plain text
 	Input     io.Reader
 }
 
@@ -35,12 +35,14 @@ func Run(ctx context.Context, a *app.App, opts Options) error {
 
 	// Event pump: plain text mirrors assistant deltas; JSON mode emits
 	// one event per line.
+	pumpCtx, stopPump := context.WithCancel(ctx)
+	defer stopPump()
 	pumpDone := make(chan struct{})
 	go func() {
 		defer close(pumpDone)
 		for {
 			select {
-			case <-ctx.Done():
+			case <-pumpCtx.Done():
 				return
 			case ev, ok := <-sub:
 				if !ok {
@@ -69,6 +71,7 @@ func Run(ctx context.Context, a *app.App, opts Options) error {
 
 	if strings.TrimSpace(opts.Prompt) != "" {
 		err := runTurn(opts.Prompt)
+		stopPump()
 		<-pumpDone
 		return err
 	}
@@ -106,6 +109,7 @@ func Run(ctx context.Context, a *app.App, opts Options) error {
 			fmt.Fprintf(os.Stderr, "error: %v\n", err)
 		}
 	}
+	stopPump()
 	<-pumpDone
 	return sc.Err()
 }

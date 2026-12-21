@@ -1,0 +1,37 @@
+{
+  "id": "wordcount",
+  "name": "Word Count",
+  "version": "1.0.0",
+  "kind": "wasm",
+  "entry": "module.wasm",
+  "abi": "wasi",
+  "capabilities": [
+    "none"
+  ],
+  "limits": {
+    "memory_bytes": 33554432,
+    "wall_ms": 5000,
+    "max_output_bytes": 65536
+  },
+  "sha256": "dba8d0450b27a3efb45c2b4a05a7552280def3e835e3fc5c47c1e7b83be147af",
+  "functions": [
+    {
+      "name": "word_count",
+      "description": "Count characters, words, lines, unique words and the longest word in a text.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "text": {
+            "type": "string",
+            "description": "Input text (max 64 KiB)"
+          }
+        },
+        "required": [
+          "text"
+        ]
+      },
+      "deterministic": true
+    }
+  ],
+  "description": "Sandboxed WASI word-counting demo module (no fs/net/exec caps, 32 MiB / 1 s budget)."
+}

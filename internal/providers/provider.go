@@ -29,12 +29,12 @@ type ToolCall struct {
 
 // Message is the provider-neutral conversation message.
 type Message struct {
-	Role       Role       `json:"role"`
-	Content    string     `json:"content"`
-	ToolCalls  []ToolCall `json:"tool_calls,omitempty"`
-	ToolCallID string     `json:"tool_call_id,omitempty"` // for RoleTool results
-	ToolName   string     `json:"tool_name,omitempty"`
-	CacheSystem bool      `json:"cache_system,omitempty"` // provider prompt caching hint
+	Role        Role       `json:"role"`
+	Content     string     `json:"content"`
+	ToolCalls   []ToolCall `json:"tool_calls,omitempty"`
+	ToolCallID  string     `json:"tool_call_id,omitempty"` // for RoleTool results
+	ToolName    string     `json:"tool_name,omitempty"`
+	CacheSystem bool       `json:"cache_system,omitempty"` // provider prompt caching hint
 }
 
 // ToolSpec declares a callable function for the model.
@@ -101,9 +101,9 @@ type Provider interface {
 
 // APIError classifies HTTP/wire failures for the retry policy (§4).
 type APIError struct {
-	Provider  string
-	StatusCode int
-	Message   string
+	Provider     string
+	StatusCode   int
+	Message      string
 	RetryAfterMS int64 // from Retry-After header, if present
 }
 

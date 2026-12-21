@@ -8,12 +8,13 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"strings"
 	"sync"
 	"time"
 
-	actx "github.com/tempothrone-star/Agent-Go/internal/context"
 	"github.com/tempothrone-star/Agent-Go/internal/config"
+	actx "github.com/tempothrone-star/Agent-Go/internal/context"
 	"github.com/tempothrone-star/Agent-Go/internal/events"
 	"github.com/tempothrone-star/Agent-Go/internal/memory"
 	"github.com/tempothrone-star/Agent-Go/internal/modules"
@@ -249,11 +250,11 @@ func (e *Engine) runLoop(ctx context.Context, ssn storage.Session, providerName,
 		}
 
 		assembly, err := e.assembler.Assemble(actx.AssembleOptions{
-			SessionID:      ssn.ID,
-			System:         e.systemPrompt(),
-			Recall:         recall,
-			BudgetTokens:   e.cfg.Context.BudgetTokens,
-			EnableCaching:  e.cfg.Context.EnablePromptCaching,
+			SessionID:     ssn.ID,
+			System:        e.systemPrompt(),
+			Recall:        recall,
+			BudgetTokens:  e.cfg.Context.BudgetTokens,
+			EnableCaching: e.cfg.Context.EnablePromptCaching,
 		})
 		if err != nil {
 			return TurnResult{SessionID: ssn.ID, Err: err}
@@ -291,9 +292,14 @@ func (e *Engine) runLoop(ctx context.Context, ssn storage.Session, providerName,
 			d, err := stream.Next()
 			if err != nil {
 				_ = stream.Close()
+				// Cancellation first: a cancelled stream may surface as
+				// EOF (server closes the socket first).
 				if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) || ctx.Err() != nil {
 					return TurnResult{SessionID: ssn.ID, Output: out.String(), Cancelled: true,
 						Iterations: iterations, Duration: time.Since(start)}
+				}
+				if errors.Is(err, io.EOF) {
+					break // normal end of stream
 				}
 				return TurnResult{SessionID: ssn.ID, Output: out.String(), Err: err,
 					Iterations: iterations, Duration: time.Since(start)}
@@ -425,8 +431,8 @@ func (e *Engine) openStreamWithRetry(ctx context.Context, providerName string, p
 }
 
 type attemptStats struct {
-	attempts     int
-	lastLatency  time.Duration
+	attempts    int
+	lastLatency time.Duration
 }
 
 // dispatchTool routes one model tool call: builtin memory tool first,

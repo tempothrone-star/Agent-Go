@@ -10,9 +10,9 @@ import (
 type AuditRecord struct {
 	ID       int64  `json:"id"`
 	TS       int64  `json:"ts"`
-	Actor    string `json:"actor"`   // user | model | module:<id> | system
-	Action   string `json:"action"`  // permission.request, module.exec, ...
-	Subject  string `json:"subject"` // what the action targeted
+	Actor    string `json:"actor"`              // user | model | module:<id> | system
+	Action   string `json:"action"`             // permission.request, module.exec, ...
+	Subject  string `json:"subject"`            // what the action targeted
 	Decision string `json:"decision,omitempty"` // allow | deny | error
 	Detail   string `json:"detail,omitempty"`
 }

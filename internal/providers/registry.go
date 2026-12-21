@@ -41,11 +41,11 @@ type ResolveCredentials func(ref string) (string, error)
 // happens on first use (never at startup) and instances are reused —
 // connections ride the shared HTTP keep-alive pool (§5, §10).
 type Registry struct {
-	mu       sync.Mutex
-	specs    map[string]EndpointSpec
-	resolve  ResolveCredentials
-	built    map[string]Provider
-	defName  string
+	mu      sync.Mutex
+	specs   map[string]EndpointSpec
+	resolve ResolveCredentials
+	built   map[string]Provider
+	defName string
 }
 
 // NewRegistry creates an empty registry. resolve may be nil (keys then

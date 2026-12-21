@@ -38,10 +38,10 @@ func NewGemini(name, baseURL, apiKey string, extraHeaders map[string]string) *Ge
 func (p *Gemini) Name() string { return p.name }
 
 type geminiRequest struct {
-	Contents          []geminiContent   `json:"contents"`
-	SystemInstruction *geminiContent    `json:"system_instruction,omitempty"`
-	Tools             []geminiTools     `json:"tools,omitempty"`
-	GenerationConfig  *geminiGenConfig  `json:"generationConfig,omitempty"`
+	Contents          []geminiContent  `json:"contents"`
+	SystemInstruction *geminiContent   `json:"system_instruction,omitempty"`
+	Tools             []geminiTools    `json:"tools,omitempty"`
+	GenerationConfig  *geminiGenConfig `json:"generationConfig,omitempty"`
 }
 
 type geminiContent struct {

@@ -87,10 +87,10 @@ Environment:
 
 // globalFlags shared by interactive commands.
 type globalFlags struct {
-	home       string
-	approval   string
-	model      string
-	provider   string
+	home     string
+	approval string
+	model    string
+	provider string
 }
 
 func (g *globalFlags) register(fs *flag.FlagSet) {
