@@ -1,0 +1,59 @@
+name: ci
+
+on:
+  push:
+    branches: [main, "arena/**"]
+  pull_request:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.27.x"
+      - name: gofmt
+        run: test -z "$(gofmt -l . | grep -v third_party || true)"
+      - name: vet
+        run: go vet ./...
+      - name: build (default + cross targets)
+        run: |
+          go build -tags sqlite_fts5 ./...
+          GOOS=windows GOARCH=amd64 go build -tags "desktopgui sqlite_fts5" ./...
+          GOOS=js GOARCH=wasm go build -tags desktopgui ./internal/ui/gui
+      - name: test
+        run: go test -tags sqlite_fts5 ./...
+      - name: race
+        run: go test -tags sqlite_fts5 -race ./internal/core/ ./internal/events/ ./internal/security/ ./internal/scheduler/ ./internal/storage/
+      - name: fuzz seeds
+        run: |
+          go test -tags sqlite_fts5 ./internal/config/ -run Fuzz
+          go test -tags sqlite_fts5 ./internal/providers/ -run Fuzz
+          go test -tags sqlite_fts5 ./internal/modules/ -run Fuzz
+
+  wasm:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.27.x"
+      - name: build + test wasm module
+        run: |
+          ./scripts/wasm.sh
+          go test -tags sqlite_fts5 ./internal/modules/ -run TestWasm -count=1
+
+  resources:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.27.x"
+      - name: idle resource report
+        run: ./scripts/idle_resources.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: idle-resources
+          path: docs/benchmarks/results/*.md
