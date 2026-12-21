@@ -8,6 +8,7 @@ on:
 jobs:
   test:
     strategy:
+      fail-fast: false
       matrix:
         os: [ubuntu-latest, windows-latest, macos-latest]
     runs-on: ${{ matrix.os }}
@@ -18,7 +19,12 @@ jobs:
           go-version: "1.27.5"
       - name: Verify format
         shell: bash
-        run: test -z "$(gofmt -l cmd internal modules benchmarks)"
+        run: |
+          unformatted="$(gofmt -l cmd internal modules benchmarks)"
+          if [[ -n "$unformatted" ]]; then
+            printf 'Files that need gofmt:\n%s\n' "$unformatted"
+            exit 1
+          fi
       - run: go vet ./...
       - run: go test ./...
       - run: go build -mod=readonly -trimpath ./cmd/agentgo
@@ -45,6 +51,7 @@ jobs:
   wasm:
     runs-on: ubuntu-latest
     strategy:
+      fail-fast: false
       matrix:
         compiler: [go, tinygo]
     steps:
