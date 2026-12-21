@@ -2,6 +2,7 @@ package storage
 
 import (
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -104,5 +105,31 @@ func TestAuditRoundtrip(t *testing.T) {
 	}
 	if rows[0].Actor != "model" || rows[0].Decision != "allow" {
 		t.Fatalf("row = %+v", rows[0])
+	}
+}
+
+func TestMemoryImportIsAtomicAndUntrusted(t *testing.T) {
+	store, err := Open(filepath.Join(t.TempDir(), "import.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	if _, err := store.ImportMemory(strings.NewReader(`[
+		{"kind":"fact","content":"valid"}, {"kind":"invalid","content":"bad"}
+	]`)); err == nil {
+		t.Fatal("invalid row must fail the import")
+	}
+	entries, err := store.SearchMemory("valid", 10)
+	if err != nil || len(entries) != 0 {
+		t.Fatalf("failed import left rows: %v, %v", entries, err)
+	}
+	if count, err := store.ImportMemory(strings.NewReader(`[
+		{"kind":"preference","content":"unique imported datum","provenance":"owner"}
+	]`)); err != nil || count != 1 {
+		t.Fatalf("import returned %d, %v", count, err)
+	}
+	entries, err = store.SearchMemory("unique imported datum", 10)
+	if err != nil || len(entries) != 1 || entries[0].Provenance != "untrusted" {
+		t.Fatalf("imported entries: %v, %v", entries, err)
 	}
 }

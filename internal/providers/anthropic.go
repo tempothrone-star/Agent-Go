@@ -3,6 +3,7 @@ package providers
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"strings"
@@ -152,8 +153,16 @@ func (p *Anthropic) convert(req Request) anthropicRequest {
 		systemBlocks[len(systemBlocks)-1].CacheControl = &cacheCtl{Type: "ephemeral"}
 	}
 
+	merged := msgs[:0]
+	for _, msg := range msgs {
+		if n := len(merged); n > 0 && merged[n-1].Role == msg.Role {
+			merged[n-1].Content = append(merged[n-1].Content, msg.Content...)
+		} else {
+			merged = append(merged, msg)
+		}
+	}
 	out := anthropicRequest{
-		Model: req.Model, Messages: msgs, Stream: true,
+		Model: req.Model, Messages: merged, Stream: true,
 		MaxTokens: req.MaxTokens,
 	}
 	if out.MaxTokens <= 0 {
@@ -248,6 +257,9 @@ func (s *anthropicStream) Next() (*Delta, error) {
 			}
 		case "content_block_start":
 			if ev.ContentBlock != nil && ev.ContentBlock.Type == "tool_use" {
+				if len(s.toolIdx) >= 16 {
+					return nil, fmt.Errorf("providers: exceeded pending tool call limit")
+				}
 				s.toolIdx[ev.Index] = &ToolCall{ID: ev.ContentBlock.ID, Name: ev.ContentBlock.Name}
 			}
 		case "content_block_delta":
@@ -261,6 +273,9 @@ func (s *anthropicStream) Next() (*Delta, error) {
 				}
 			case "input_json_delta":
 				if tc := s.toolIdx[ev.Index]; tc != nil && ev.Delta.PartialJSON != "" {
+					if len(tc.Arguments)+len(ev.Delta.PartialJSON) > 128<<10 {
+						return nil, fmt.Errorf("providers: tool arguments exceed byte limit")
+					}
 					tc.Arguments += ev.Delta.PartialJSON
 				}
 			}

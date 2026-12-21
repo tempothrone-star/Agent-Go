@@ -195,15 +195,28 @@ func (c *Config) Validate() error {
 	default:
 		return fmt.Errorf("config: security.approval_mode must be prompt|deny|allow, got %q", c.Security.ApprovalMode)
 	}
-	if c.Context.BudgetTokens < 512 {
-		return fmt.Errorf("config: context.budget_tokens must be >= 512")
+	if c.Context.BudgetTokens < 512 || c.Context.BudgetTokens > 262144 {
+		return fmt.Errorf("config: context.budget_tokens must be 512..262144")
 	}
 	if c.Limits.MaxIterations < 1 || c.Limits.MaxIterations > 100 {
 		return fmt.Errorf("config: limits.max_iterations must be 1..100")
 	}
-	if c.Limits.MaxTurnSeconds < 1 {
-		return fmt.Errorf("config: limits.max_turn_seconds must be >= 1")
+	if c.Limits.MaxTurnSeconds < 1 || c.Limits.MaxTurnSeconds > 3600 {
+		return fmt.Errorf("config: limits.max_turn_seconds must be 1..3600")
 	}
+	if c.Limits.MaxOutputTokens < 1 || c.Limits.MaxOutputTokens > 65536 ||
+		c.Limits.MaxModuleMs < 1 || c.Limits.MaxModuleMs > 60000 ||
+		c.Limits.MaxRetries < 0 || c.Limits.MaxRetries > 10 ||
+		c.Limits.APITokensPerMinute < 0 {
+		return fmt.Errorf("config: invalid output, module time, retry, or rate limit")
+	}
+	if c.Context.RecallLimit < 0 || c.Context.RecallLimit > 200 ||
+		c.Context.SummaryTriggerRatio < 0 || c.Context.SummaryTriggerRatio > 1 ||
+		c.Memory.RetentionDays < 0 || c.Memory.RetentionDays > 36500 ||
+		c.Monitor.ActiveIntervalMs < 100 || c.Monitor.IdleIntervalMs < 100 {
+		return fmt.Errorf("config: invalid recall, summary, retention, or monitoring setting")
+	}
+
 	if c.Theme != "dark" && c.Theme != "light" && c.Theme != "" {
 		return fmt.Errorf("config: theme must be dark|light")
 	}

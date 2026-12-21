@@ -68,8 +68,9 @@ type Monitor struct {
 	started atomic.Bool
 	stopped atomic.Bool
 
-	activity atomic.Int64  // decremented implicitly by tick; bumped by RecordActivity
-	lastCPU  atomic.Uint64 // combined utime+stime ticks
+	activity   atomic.Int64 // decremented implicitly by tick; bumped by RecordActivity
+	lastCPU    uint64       // combined utime+stime ticks
+	lastSample time.Time
 
 	latMs  *ring // provider latency ms
 	tokens *ring // tokens per active minute (derived per tick)
@@ -196,20 +197,15 @@ func (m *Monitor) cpuPercent() float64 {
 	if !ok {
 		return 0
 	}
-	prev := m.lastCPU.Swap(total)
-	if prev == 0 || total < prev {
-		return 0
-	}
-	// Fields are USER_HZ ticks (typically 100). Divide the tick delta by
-	// wall-clock elapsed time between samples, normalised by CPU count.
 	now := time.Now()
-	elapsed := now.Sub(m.lastSampleTime())
-	m.lastSampleTimeAt(now)
+	previous, elapsed := m.lastCPU, now.Sub(m.lastSample)
+	hadSample := !m.lastSample.IsZero()
+	m.lastCPU, m.lastSample = total, now
 	sec := elapsed.Seconds()
-	if sec <= 0 {
+	if !hadSample || total < previous || sec <= 0 {
 		return 0
 	}
-	pct := float64(total-prev) / 100.0 / sec / m.cfg.CPUCount * 100.0
+	pct := float64(total-previous) / 100.0 / sec / m.cfg.CPUCount * 100.0
 	if pct < 0 {
 		pct = 0
 	}
@@ -227,19 +223,6 @@ func (m *Monitor) tokenRate() float64 {
 	}
 	return sum // samples are one per active tick (~1 min window at 2s*30)
 }
-
-// last sample timestamp for CPU delta (atomic micros).
-var sampleTime atomic.Int64
-
-func (m *Monitor) lastSampleTime() time.Time {
-	v := sampleTime.Load()
-	if v == 0 {
-		return time.Now().Add(-m.cfg.ActiveInterval)
-	}
-	return time.UnixMicro(v)
-}
-
-func (m *Monitor) lastSampleTimeAt(t time.Time) { sampleTime.Store(t.UnixMicro()) }
 
 // --- OS readers (Linux /proc; graceful fallback elsewhere) ---------------
 

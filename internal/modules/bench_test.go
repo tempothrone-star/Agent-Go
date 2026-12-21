@@ -27,50 +27,53 @@ func BenchmarkNativeStatistics(b *testing.B) {
 	}
 }
 
-// WASI module invocation through wazero (fresh instance per call when
-// instance reuse is off — the default, safest configuration).
+// BenchmarkWasmWordCount measures the same request with and without cached
+// compiled code. Each invocation uses a fresh guest instance.
 func BenchmarkWasmWordCount(b *testing.B) {
-	src := filepath.Join("..", "..", "modules", "wasm")
-	if _, err := os.Stat(filepath.Join(src, "wordcount", "module.wasm")); err != nil {
-		b.Skip("module.wasm not built (run scripts/wasm.sh)")
+	root := os.Getenv("AGENTGO_BENCH_WASM_DIR")
+	if root == "" {
+		root = filepath.Join("..", "..", "modules", "wasm")
 	}
-	dir := b.TempDir()
-	copyWasmModule(b, src, dir)
-	r := modules.New(modules.Options{DefaultWallMS: 10000})
-	if err := r.ScanWasm(dir); err != nil {
+	if _, err := os.Stat(filepath.Join(root, "wordcount", "module.wasm")); err != nil {
 		b.Fatal(err)
 	}
-	if err := r.SetEnabled("wordcount", true); err != nil {
-		b.Fatal(err)
-	}
-	input := []byte(`{"text":"the quick brown fox jumps over the lazy dog again and again"}`)
 	ctx := context.Background()
-	// Warm the compile cache.
-	if _, err := r.Execute(ctx, "wordcount", "word_count", input); err != nil {
-		b.Fatal(err)
+	input := []byte(`{"text":"the quick brown fox jumps over the lazy dog again and again"}`)
+	open := func(b *testing.B) *modules.Registry {
+		r := modules.New(modules.Options{DefaultWallMS: 30000})
+		if err := r.ScanWasm(root); err != nil {
+			b.Fatal(err)
+		}
+		if err := r.SetEnabled("wordcount", true); err != nil {
+			b.Fatal(err)
+		}
+		return r
 	}
-	b.ResetTimer()
-	for i := 0; i < b.N; i++ {
+	execute := func(b *testing.B, r *modules.Registry) {
 		if _, err := r.Execute(ctx, "wordcount", "word_count", input); err != nil {
 			b.Fatal(err)
 		}
 	}
-}
-
-func copyWasmModule(b *testing.B, srcRoot, dstRoot string) {
-	b.Helper()
-	src := filepath.Join(srcRoot, "wordcount")
-	dst := filepath.Join(dstRoot, "wordcount")
-	if err := os.MkdirAll(dst, 0o755); err != nil {
-		b.Fatal(err)
-	}
-	for _, name := range []string{"manifest.json", "module.wasm"} {
-		data, err := os.ReadFile(filepath.Join(src, name))
-		if err != nil {
-			b.Fatal(err)
+	b.Run("warm", func(b *testing.B) {
+		r := open(b)
+		defer r.Close(ctx)
+		execute(b, r)
+		b.ResetTimer()
+		for i := 0; i < b.N; i++ {
+			execute(b, r)
 		}
-		if err := os.WriteFile(filepath.Join(dst, name), data, 0o644); err != nil {
-			b.Fatal(err)
+		b.StopTimer()
+	})
+	b.Run("cold", func(b *testing.B) {
+		for i := 0; i < b.N; i++ {
+			b.StopTimer()
+			r := open(b)
+			b.StartTimer()
+			execute(b, r)
+			b.StopTimer()
+			if err := r.Close(ctx); err != nil {
+				b.Fatal(err)
+			}
 		}
-	}
+	})
 }

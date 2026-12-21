@@ -13,7 +13,7 @@
     "wall_ms": 5000,
     "max_output_bytes": 65536
   },
-  "sha256": "dba8d0450b27a3efb45c2b4a05a7552280def3e835e3fc5c47c1e7b83be147af",
+  "sha256": "c915372abfe85bf8c8b83998add675b2e3a7ba0fe402afe47ea66680a52f7ce4",
   "functions": [
     {
       "name": "word_count",
@@ -30,8 +30,36 @@
           "text"
         ]
       },
-      "deterministic": true
+      "deterministic": true,
+      "result_schema": {
+        "type": "object",
+        "properties": {
+          "chars": {
+            "type": "integer"
+          },
+          "words": {
+            "type": "integer"
+          },
+          "lines": {
+            "type": "integer"
+          },
+          "unique_words": {
+            "type": "integer"
+          },
+          "longest_word": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "chars",
+          "words",
+          "lines",
+          "unique_words",
+          "longest_word"
+        ],
+        "additionalProperties": false
+      }
     }
   ],
-  "description": "Sandboxed WASI word-counting demo module (no fs/net/exec caps, 32 MiB / 1 s budget)."
+  "description": "Sandboxed WASI word-counting demo module (no fs/net/exec caps, 32 MiB / 5 s budget)."
 }

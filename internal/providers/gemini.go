@@ -3,6 +3,7 @@ package providers
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/url"
@@ -192,14 +193,22 @@ func (p *Gemini) Stream(ctx context.Context, req Request) (Stream, error) {
 }
 
 type geminiStream struct {
-	name   string
-	sse    *sseReader
-	usage  *Usage
-	closed bool
+	name       string
+	sse        *sseReader
+	usage      *Usage
+	closed     bool
+	pending    []Delta
+	nextToolID int
 }
 
 func (s *geminiStream) Next() (*Delta, error) {
 	for {
+		if len(s.pending) > 0 {
+			delta := s.pending[0]
+			s.pending[0] = Delta{}
+			s.pending = s.pending[1:]
+			return &delta, nil
+		}
 		data, err := s.sse.nextEvent()
 		if err != nil {
 			if err == io.EOF && s.usage != nil {
@@ -222,20 +231,22 @@ func (s *geminiStream) Next() (*Delta, error) {
 				CompletionTokens: ev.UsageMetadata.CandidatesTokenCount,
 			}
 		}
-		for _, cand := range ev.Candidates {
-			for _, part := range cand.Content.Parts {
-				if part.Text != "" {
-					return &Delta{Kind: DeltaText, Text: part.Text}, nil
+		if len(ev.Candidates) == 0 {
+			continue
+		}
+		for _, part := range ev.Candidates[0].Content.Parts {
+			if part.Text != "" {
+				s.pending = append(s.pending, Delta{Kind: DeltaText, Text: part.Text})
+			}
+			if part.FunctionCall != nil {
+				args := string(part.FunctionCall.Args)
+				if args == "" {
+					args = "{}"
 				}
-				if part.FunctionCall != nil {
-					args := string(part.FunctionCall.Args)
-					if args == "" {
-						args = "{}"
-					}
-					return &Delta{Kind: DeltaToolCall, ToolCall: &ToolCall{
-						ID: part.FunctionCall.Name, Name: part.FunctionCall.Name, Arguments: args,
-					}}, nil
-				}
+				s.nextToolID++
+				s.pending = append(s.pending, Delta{Kind: DeltaToolCall, ToolCall: &ToolCall{
+					ID: fmt.Sprintf("gemini-%d", s.nextToolID), Name: part.FunctionCall.Name, Arguments: args,
+				}})
 			}
 		}
 	}

@@ -341,3 +341,35 @@ func TestEngineSessionContinuity(t *testing.T) {
 		t.Fatalf("history not carried: %q", r2.Output)
 	}
 }
+
+func TestEngineRetainsSessionModelAndDeliversAllOutputEvents(t *testing.T) {
+	const chunks = 300
+	fx := newEngine(t, func(w http.ResponseWriter, r *http.Request) {
+		var req struct{ Model string }
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil || req.Model != "switched-model" {
+			http.Error(w, "unexpected model", http.StatusBadRequest)
+			return
+		}
+		w.Header().Set("Content-Type", "text/event-stream")
+		for i := 0; i < chunks; i++ {
+			fmt.Fprint(w, "data: {\"choices\":[{\"delta\":{\"content\":\"x\"}}]}\n\n")
+		}
+		fmt.Fprint(w, "data: [DONE]\n\n")
+	}, nil)
+	first := fx.engine.RunTurn(context.Background(), TurnRequest{Input: "hello", Model: "switched-model"})
+	if first.Err != nil {
+		t.Fatal(first.Err)
+	}
+	var seen int
+	second := fx.engine.RunTurn(context.Background(), TurnRequest{
+		SessionID: first.SessionID, Input: "continue",
+		OnEvent: func(ev events.Event) {
+			if ev.Kind == events.KindTextDelta {
+				seen++
+			}
+		},
+	})
+	if second.Err != nil || seen != chunks || len(second.Output) != chunks {
+		t.Fatalf("follow-up: %v, %d events, %d output bytes", second.Err, seen, len(second.Output))
+	}
+}

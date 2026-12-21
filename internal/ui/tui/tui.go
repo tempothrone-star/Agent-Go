@@ -12,6 +12,7 @@ import (
 	"strings"
 	"syscall"
 	"time"
+	"unicode"
 
 	"github.com/charmbracelet/bubbles/textinput"
 	"github.com/charmbracelet/bubbles/viewport"
@@ -58,7 +59,7 @@ type Model struct {
 	view       view
 	session    string
 	transcript []string
-	streaming  strings.Builder
+	streaming  *strings.Builder
 	streamOn   bool
 
 	// overrides for next turn
@@ -126,7 +127,6 @@ func themeFor(name string) theme {
 type eventMsg struct{ ev events.Event }
 type turnDoneMsg struct{ res core.TurnResult }
 type errMsg struct{ err error }
-type tickMsg time.Time
 
 // New builds the model. Call Run to start.
 func New(a *app.App) Model {
@@ -143,9 +143,10 @@ func New(a *app.App) Model {
 	m := Model{
 		app: a, hooks: h, input: ti, vp: vp,
 		sub: sub, cancelSub: cancel,
-		theme:   themeFor(a.Cfg.Theme),
-		status:  "ready",
-		histIdx: -1,
+		theme:     themeFor(a.Cfg.Theme),
+		status:    "ready",
+		histIdx:   -1,
+		streaming: new(strings.Builder),
 	}
 	// Interactive approval: publish request, block on user decision.
 	a.SetApprover(security.FuncApprover(func(ctx context.Context, act security.Action) security.Decision {
@@ -161,16 +162,7 @@ func New(a *app.App) Model {
 			return security.Decision{Allowed: false, Reason: "cancelled", By: "approver"}
 		}
 	}))
-	// Surface asks in the UI (visibility + audit trail).
-	a.Gate.OnAsk = func(act security.Action) {
-		if h.program != nil {
-			h.program.Send(events.Event{Kind: events.KindPermissionRequest,
-				Data: events.PermissionRequestData{
-					RequestID: fmt.Sprintf("%p", &act), Action: act.String(),
-					Detail: act.Detail, Module: act.Module,
-				}})
-		}
-	}
+
 	return m
 }
 
@@ -181,7 +173,7 @@ type askMsg struct {
 
 // Init subscribes to events and starts the first read.
 func (m Model) Init() tea.Cmd {
-	return tea.Batch(m.readEvent(), m.tick())
+	return m.readEvent()
 }
 
 func (m Model) readEvent() tea.Cmd {
@@ -194,10 +186,6 @@ func (m Model) readEvent() tea.Cmd {
 	}
 }
 
-func (m Model) tick() tea.Cmd {
-	return tea.Tick(time.Second, func(t time.Time) tea.Msg { return tickMsg(t) })
-}
-
 // Update is the single message loop.
 func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	switch msg := msg.(type) {
@@ -208,11 +196,6 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.input.Width = msg.Width - 4
 		m.refreshViewport()
 		return m, nil
-
-	case tickMsg:
-		// Status strip refresh (monitor Latest is O(1), no /proc re-read
-		// between samples).
-		return m, tea.Batch(m.tick(), m.readEvent())
 
 	case eventMsg:
 		return m.handleEvent(msg.ev)
@@ -230,11 +213,17 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 	case turnDoneMsg:
 		m.turnRunning = false
+		m.pending = nil
+		m.approvalReply = nil
+		if msg.res.Output != "" {
+			m.appendTranscript(m.theme.bubble.Render("agent") + m.wrap(msg.res.Output))
+		}
+		m.streaming.Reset()
 		if m.session == "" && msg.res.SessionID != "" {
 			m.session = msg.res.SessionID
 		}
 		if msg.res.Err != nil {
-			m.errLine = m.theme.err.Render("error: " + msg.res.Err.Error())
+			m.errLine = m.theme.err.Render("error: " + terminalText(msg.res.Err.Error()))
 		} else if msg.res.Cancelled {
 			m.errLine = m.theme.dim.Render("interrupted")
 		} else {
@@ -248,7 +237,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, nil
 
 	case errMsg:
-		m.errLine = m.theme.err.Render(msg.err.Error())
+		m.errLine = m.theme.err.Render(terminalText(msg.err.Error()))
 		return m, nil
 
 	case tea.KeyMsg:
@@ -263,7 +252,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 func (m Model) handleEvent(ev events.Event) (tea.Model, tea.Cmd) {
 	switch ev.Kind {
 	case events.KindTextDelta:
-		if d, ok := ev.Data.(events.TextDelta); ok {
+		if d, ok := ev.Data.(events.TextDelta); ok && m.turnRunning {
 			m.streaming.WriteString(d.Text)
 			m.streamOn = true
 			m.renderStream()
@@ -271,31 +260,9 @@ func (m Model) handleEvent(ev events.Event) (tea.Model, tea.Cmd) {
 	case events.KindTurnStarted:
 		m.turnRunning = true
 		m.streaming.Reset()
-		m.transcript = append(m.transcript,
-			m.theme.primary.Render("you")+"  "+strings.TrimSpace(ev.Data.(events.TurnStarted).Input))
+		m.session = ev.SessionID
 		m.status = "streaming…"
 		m.refreshViewport()
-	case events.KindTurnFinished:
-		// final text already streamed; append as committed line
-		if m.streaming.Len() > 0 {
-			m.transcript = append(m.transcript,
-				m.theme.bubble.Render("agent")+m.wrap(m.streaming.String()))
-			m.streaming.Reset()
-		}
-		m.streamOn = false
-		m.refreshViewport()
-	case events.KindTurnFailed:
-		if m.streaming.Len() > 0 {
-			m.transcript = append(m.transcript, m.theme.bubble.Render("agent")+m.wrap(m.streaming.String()))
-			m.streaming.Reset()
-		}
-		m.streamOn = false
-		m.refreshViewport()
-	case events.KindPermissionRequest:
-		if d, ok := ev.Data.(events.PermissionRequestData); ok {
-			m.pending = &d
-			m.refreshViewport()
-		}
 	case events.KindModuleStarted:
 		if d, ok := ev.Data.(events.ToolCallData); ok {
 			m.transcript = append(m.transcript,
@@ -319,8 +286,10 @@ func (m *Model) renderStream() {
 		b.WriteString(l)
 		b.WriteByte('\n')
 	}
-	b.WriteString(m.theme.bubble.Render("agent"))
-	b.WriteString(m.wrap(m.streaming.String()))
+	if m.streamOn {
+		b.WriteString(m.theme.bubble.Render("agent"))
+		b.WriteString(m.wrap(m.streaming.String()))
+	}
 	m.vp.SetContent(b.String())
 	m.vp.GotoBottom()
 }
@@ -359,8 +328,8 @@ func (m Model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 
 	switch msg.String() {
 	case "ctrl+c":
-		if m.turnRunning && m.session != "" {
-			m.app.Engine.Interrupt(m.session)
+		if m.turnRunning {
+			m.app.Engine.InterruptAll()
 			m.status = "interrupting…"
 			return m, nil
 		}
@@ -410,7 +379,7 @@ func (m Model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			case viewMemory:
 				max = len(m.memory) - 1
 			}
-			if m.cursor > max {
+			if m.cursor > max && max >= 0 {
 				m.cursor = max
 			}
 			return m, nil
@@ -435,6 +404,9 @@ func (m Model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		}
 		return m, nil
 	case "enter":
+		if m.view != viewChat {
+			return m.activateCursor()
+		}
 		return m.submit()
 	}
 
@@ -478,18 +450,21 @@ func (m Model) submit() (tea.Model, tea.Cmd) {
 		m.errLine = m.theme.err.Render("a turn is already running (ctrl+c to interrupt)")
 		return m, nil
 	}
+	if len(m.history) >= 100 {
+		m.history = m.history[1:]
+	}
 	m.history = append(m.history, val)
+	m.appendTranscript(m.theme.primary.Render("you") + "  " + terminalText(val))
+	m.turnRunning = true
+	m.refreshViewport()
 	input, session := val, m.session
 	cmd := func() tea.Msg {
 		res := m.app.Engine.RunTurn(context.Background(), core.TurnRequest{
 			SessionID: session, Input: input, Model: m.model, Provider: m.provider,
 		})
-		if session == "" && res.SessionID != "" {
-			// adopt the new session id (state update via event loop below)
-		}
 		return turnDoneMsg{res: res}
 	}
-	return m, tea.Batch(cmd, m.readEvent())
+	return m, cmd
 }
 
 func (m Model) runCommand(cmd string) (tea.Model, tea.Cmd) {
@@ -504,6 +479,9 @@ func (m Model) runCommand(cmd string) (tea.Model, tea.Cmd) {
 		m.refreshViewport()
 		return m, nil
 	case "/new":
+		if m.turnRunning {
+			return m, nil
+		}
 		m.session = ""
 		m.transcript = nil
 		m.streaming.Reset()
@@ -557,8 +535,11 @@ func (m Model) runCommand(cmd string) (tea.Model, tea.Cmd) {
 		} else {
 			m.theme = themeFor("dark")
 		}
-		m.app.Cfg.Theme = m.theme.name
-		_ = m.app.Cfg.Save(m.app.Home)
+		cfg := *m.app.Cfg
+		cfg.Theme = m.theme.name
+		if err := cfg.Save(m.app.Home); err != nil {
+			m.errLine = m.theme.err.Render(terminalText(err.Error()))
+		}
 		m.refreshViewport()
 		return m, nil
 	case "/select":
@@ -573,20 +554,32 @@ func (m Model) runCommand(cmd string) (tea.Model, tea.Cmd) {
 func (m Model) activateCursor() (tea.Model, tea.Cmd) {
 	switch m.view {
 	case viewSessions:
-		if m.cursor < len(m.sessions) {
-			m.session = m.sessions[m.cursor].ID
+		if !m.turnRunning && m.cursor >= 0 && m.cursor < len(m.sessions) {
+			session := m.sessions[m.cursor]
+			messages, err := m.app.Store.Messages(session.ID, 100, -1, true)
+			if err != nil {
+				m.errLine = m.theme.err.Render(terminalText(err.Error()))
+				return m, nil
+			}
+			m.session = session.ID
+			m.provider, m.model = session.Provider, session.Model
 			m.transcript = nil
+			for _, message := range messages {
+				if message.Role == "user" || (message.Role == "assistant" && message.ToolCallID == "") {
+					m.appendTranscript(message.Role + " " + m.wrap(message.Content))
+				}
+			}
 			m.streaming.Reset()
 			m.status = "session → " + m.sessionTitle(m.sessions[m.cursor])
 			m.view = viewChat
 			m.refreshViewport()
 		}
 	case viewModules:
-		if m.cursor < len(m.modules) {
+		if m.cursor >= 0 && m.cursor < len(m.modules) {
 			info := m.modules[m.cursor]
 			err := m.app.Modules.SetEnabled(info.ID, !info.Enabled)
 			if err != nil {
-				m.errLine = m.theme.err.Render(err.Error())
+				m.errLine = m.theme.err.Render(terminalText(err.Error()))
 			} else {
 				decision := "enabled"
 				if !info.Enabled {
@@ -605,7 +598,24 @@ func (m Model) activateCursor() (tea.Model, tea.Cmd) {
 
 // --- renderers -----------------------------------------------------------
 
+func (m *Model) appendTranscript(line string) {
+	if len(m.transcript) >= 200 {
+		m.transcript = m.transcript[1:]
+	}
+	m.transcript = append(m.transcript, line)
+}
+
+func terminalText(s string) string {
+	return strings.Map(func(r rune) rune {
+		if unicode.IsControl(r) && r != '\n' && r != '\t' {
+			return -1
+		}
+		return r
+	}, s)
+}
+
 func (m Model) wrap(s string) string {
+	s = terminalText(s)
 	if s == "" {
 		return ""
 	}
@@ -627,7 +637,7 @@ func (m Model) wrap(s string) string {
 
 func (m Model) renderSessions() string {
 	var b strings.Builder
-	b.WriteString(m.theme.primary.Render("Sessions") + m.theme.dim.Render("  (enter on /select, esc to leave)") + "\n\n")
+	b.WriteString(m.theme.primary.Render("Sessions") + m.theme.dim.Render("  (enter to open, esc to leave)") + "\n\n")
 	if len(m.sessions) == 0 {
 		b.WriteString(m.theme.dim.Render("no sessions yet"))
 	}
@@ -636,7 +646,7 @@ func (m Model) renderSessions() string {
 		if i == m.cursor {
 			cursor = m.theme.secondary.Render("▸ ")
 		}
-		title := s.Title
+		title := terminalText(s.Title)
 		if title == "" {
 			title = "(untitled)"
 		}
@@ -731,7 +741,7 @@ func (m Model) renderMemory() string {
 		}
 		b.WriteString(fmt.Sprintf("%s  %s/%s  %s\n",
 			m.theme.dim.Render(fmt.Sprintf("#%d", e.ID)), e.Kind, e.Provenance,
-			truncate(e.Content, 90)))
+			truncate(terminalText(e.Content), 90)))
 	}
 	if len(m.memory) == 0 {
 		b.WriteString(m.theme.dim.Render("no memories stored"))
@@ -761,7 +771,7 @@ func (m Model) View() string {
 	if m.pending != nil {
 		overlay := m.theme.err.Render("⚠ PERMISSION: ") +
 			m.theme.primary.Render(m.pending.Action) + "\n" +
-			m.theme.dim.Render("detail: "+truncate(m.pending.Detail, 200)) + "\n" +
+			m.theme.dim.Render("detail: "+truncate(terminalText(m.pending.Detail), 200)) + "\n" +
 			"allow? [y/n]"
 		body = body + "\n" + overlay
 	}
@@ -790,7 +800,7 @@ func (m Model) providerDisplay() string {
 
 func (m Model) sessionTitle(s storage.Session) string {
 	if s.Title != "" {
-		return s.Title
+		return terminalText(s.Title)
 	}
 	return short(s.ID)
 }
@@ -807,24 +817,26 @@ func Run(a *app.App) error {
 	// quits.
 	sig := make(chan os.Signal, 2)
 	signal.Notify(sig, os.Interrupt, syscall.SIGTERM)
+	defer signal.Stop(sig)
+	stop := make(chan struct{})
+	defer close(stop)
+	defer m.cancelSub()
+	defer a.Engine.InterruptAll()
 	go func() {
-		for range sig {
-			if a.Engine.InterruptAll() > 0 {
-				continue
+		for {
+			select {
+			case <-stop:
+				return
+			case <-sig:
+				if a.Engine.InterruptAll() == 0 {
+					p.Quit()
+				}
 			}
-			p.Quit()
 		}
 	}()
 
-	final, err := p.Run()
-	m.cancelSub()
-	if err != nil {
-		return err
-	}
-	if fm, ok := final.(Model); ok {
-		_ = fm
-	}
-	return nil
+	_, err := p.Run()
+	return err
 }
 
 func short(id string) string {

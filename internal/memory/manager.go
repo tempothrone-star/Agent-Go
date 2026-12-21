@@ -11,6 +11,7 @@ package memory
 
 import (
 	"fmt"
+	"io"
 	"time"
 
 	"github.com/tempothrone-star/Agent-Go/internal/config"
@@ -157,6 +158,14 @@ func (m *Manager) Export(limit int) ([]storage.MemoryEntry, error) {
 	return m.store.ExportMemory(limit)
 }
 
+// Import restores memory as untrusted entries for inspection.
+func (m *Manager) Import(input io.Reader) (int, error) {
+	if m.store == nil || !m.cfg.Enabled {
+		return 0, fmt.Errorf("memory: long-term memory disabled by config")
+	}
+	return m.store.ImportMemory(input)
+}
+
 // ApplyRetention soft-deletes episode entries older than the configured
 // retention. Returns rows affected. 0 = keep forever.
 func (m *Manager) ApplyRetention() (int, error) {
@@ -164,19 +173,7 @@ func (m *Manager) ApplyRetention() (int, error) {
 		return 0, nil
 	}
 	cutoff := time.Now().AddDate(0, 0, -m.cfg.RetentionDays).UnixMilli()
-	entries, err := m.store.ListMemory("episode", 1000, 0)
-	if err != nil {
-		return 0, err
-	}
-	n := 0
-	for _, e := range entries {
-		if e.CreatedAt < cutoff {
-			if err := m.store.DeleteMemory(e.ID); err == nil {
-				n++
-			}
-		}
-	}
-	return n, nil
+	return m.store.ExpireEpisodes(cutoff)
 }
 
 // ProvenanceForUserContent maps trusted operator input to "owner".

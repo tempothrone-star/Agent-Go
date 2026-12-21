@@ -1,75 +1,79 @@
-# Building
+# Building and installing
 
-## Requirements
-
-- Go ≥ 1.22 (developed with 1.27.5). No CGO for the default build.
-- Optional: TinyGo (for smaller wasm modules), a Linux desktop SDK
-  (for the GUI on Linux).
-
-## Build matrix
-
-| Target | Command | Notes |
-|---|---|---|
-| Default CLI (headless+TUI, no GUI) | `go build -tags sqlite_fts5 -o agentgo ./cmd/agentgo` | zero system deps; `sqlite_fts5` enables FTS5 recall (else LIKE fallback) |
-| Desktop GUI | `go build -tags "desktopgui sqlite_fts5" -o agentgo ./cmd/agentgo` | see below |
-| Windows (with GUI) | `GOOS=windows GOARCH=amd64 go build -tags "desktopgui sqlite_fts5" ./...` | Gio is pure-Go on Windows |
-| js/wasm typecheck (GUI) | `GOOS=js GOARCH=wasm go build -tags desktopgui ./internal/ui/gui` | portable code compiles clean |
-| WASI modules | `./scripts/wasm.sh` | TinyGo if present, else Go `wasip1` |
-
-Without the tag, `agentgo gui` prints a rebuild hint (the stub keeps
-default builds and CI free of desktop system libraries).
-
-### Linux GUI system dependencies
-
-Gio needs, at build time: `pkg-config`, `libxkbcommon-dev`, Wayland or
-X11 client headers, Vulkan headers (or the Mesa GL stack). On Debian/Ubuntu:
+Use Go 1.27.5 to reproduce the release builds. Start from the repository root.
 
 ```sh
-sudo apt install pkg-config libxkbcommon-dev libwayland-dev libx11-dev \
-    libvulkan-dev mesa-common-dev
-go build -tags "desktopgui sqlite_fts5" -o agentgo ./cmd/agentgo
+CGO_ENABLED=0 go build -mod=readonly -trimpath -o agentgo ./cmd/agentgo
+./agentgo doctor
+./agentgo chat
 ```
 
-Verified in this repo: Windows and js/wasm cross-builds of the GUI
-compile with no system libraries (Gio is pure Go on those targets).
-macOS builds were not exercised here — build on a Mac with Xcode CLI
-tools.
-
-## WASM modules
+The default CLI includes headless and terminal modes and links SQLite with
+FTS5. A prebuilt CLI in `dist/` needs no language runtime. Copy it to a
+directory on your PATH, or run it by its full path. On Linux and macOS make
+the file executable if the copy lost its permissions.
 
 ```sh
-./scripts/wasm.sh          # builds modules/wasm/*/module.wasm + updates sha256
+./scripts/build.sh                          # Linux, Windows and macOS, amd64 + arm64
+./scripts/build.sh linux/amd64 darwin/arm64  # selected targets
+./scripts/notices.sh                        # release license and third-party notices
+(cd dist && shasum -a 256 -c ./*.sha256)     # verify release files
 ```
 
-- Prefers `tinygo build -target wasi -no-debug` (binaries ~100–300 KB).
-- Falls back to `GOOS=wasip1 GOARCH=wasm go build -ldflags "-s -w"`
-  (~4 MB — used when TinyGo is unavailable; sources are identical).
-- The script refreshes `manifest.json.sha256`; scan-time verification
-  refuses tampered artifacts.
+To build with the C SQLite backend on a host with a C compiler, use
+`CGO_ENABLED=1 go build -tags 'sqlite_cgo sqlite_fts5' ./cmd/agentgo`. Both
+backends use the same SQLite database format. The default build automatically
+backfills FTS5 for accounts created by earlier versions without FTS5.
 
-Module sources must be stdlib-only (TinyGo-compatible): JSON on stdin,
-JSON on stdout, exit 0 on success.
+## Desktop
 
-## Verification (what CI runs)
+On Debian or Ubuntu, install the display development dependencies before
+building. Windows can cross-compile the Gio application with CGO disabled.
+Build the macOS desktop on macOS with the Xcode command-line tools installed.
 
 ```sh
-gofmt -l .                     # must be empty
+sudo apt-get install pkg-config libxkbcommon-dev libxkbcommon-x11-dev \
+    libwayland-dev libx11-dev libx11-xcb-dev libxcursor-dev libxfixes-dev \
+    libegl-dev libvulkan-dev
+go build -tags desktopgui -trimpath -o agentgo-desktop ./cmd/agentgo
+./agentgo-desktop gui
+```
+
+At runtime Linux desktop requires a working X11 or Wayland display and its
+shared libraries. `novulkan` can select the OpenGL path when building for a
+system with the required EGL/GLES libraries.
+
+## WASI utility
+
+```sh
+WASM_COMPILER=tinygo ./scripts/wasm.sh    # TinyGo 0.45.0, uses -target wasi
+WASM_COMPILER=go ./scripts/wasm.sh        # standard Go, uses GOOS=wasip1
+```
+
+The script updates the SHA-256 in the manifest alongside the built artifact.
+The supplied module directory and manifest are ready to use together.
+
+```sh
+mkdir -p "${AGENTGO_HOME:-$HOME/.agentgo}/modules"
+cp -R modules/wasm/wordcount "${AGENTGO_HOME:-$HOME/.agentgo}/modules/"
+./agentgo modules enable wordcount
+```
+
+Enablement registers the utility. The application still applies the user's
+tool approval policy to each invocation.
+
+## Verification
+
+```sh
+gofmt -l cmd internal modules benchmarks
 go vet ./...
-go test -tags sqlite_fts5 ./...
-go test -race ./...            # wasm demo test skips under -race (documented)
-go test -fuzz FuzzX -fuzztime 10s   # per fuzz target
-./scripts/wasm.sh && go test ./internal/modules/
-./scripts/idle_resources.sh    # RSS/CPU/startup report → docs/benchmarks/results/
+go test ./...
+go test -race ./...
+go test -tags 'sqlite_cgo sqlite_fts5' ./internal/storage ./internal/core
+go test ./benchmarks ./internal/storage ./internal/context ./internal/modules \
+  -run '^$' -bench . -benchmem
 ```
 
-## Troubleshooting
-
-- `pkg-config: executable file not found` → you are building
-  `-tags desktopgui` on Linux without the SDK packages above.
-- `module closed with context deadline exceeded` for a wasm module →
-  first-run compilation consumed the manifest `wall_ms` budget; raise
-  `limits.wall_ms` in that module's manifest (compile results are cached
-  per process afterwards).
-- `permission denied: approval_mode=deny` from a tool → add an explicit
-  `security.auto_allow` entry (`module.invoke:<id>`) or switch the mode;
-  see docs/security.md.
+CI checks the default binaries on all three operating systems, builds the
+desktop on native OS runners, compiles the WASI source with both compilers,
+and runs the parser fuzz targets on Linux.

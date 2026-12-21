@@ -9,11 +9,20 @@ Throughout this document:
 
 - **[FACT]** — observed directly in the referenced project's public source,
   README, or official documentation (fetched from GitHub during this phase).
-- **[HYPOTHESIS]** — an inference that has not yet been measured. Every
-  hypothesis is later confirmed or refuted with measurements in
+- **[HYPOTHESIS]** — an inference that has not yet been measured. Measurements and remaining questions are tracked in
   `docs/benchmarks/`.
 
 ---
+
+## Primary sources
+
+The Hermes implementation paths and runtime requirements were checked in
+[the source repository](https://github.com/NousResearch/hermes-agent)
+and [its dependency manifest](https://github.com/NousResearch/hermes-agent/blob/main/pyproject.toml).
+OpenClaw describes its process and plugin ownership in
+[Gateway architecture](https://docs.openclaw.ai/concepts/architecture),
+its state flow in [Agent loop](https://docs.openclaw.ai/concepts/agent-loop),
+and its retrieval tiers in [Memory architecture](https://docs.openclaw.ai/concepts/memory-architecture).
 
 ## 1. Reference project summaries
 

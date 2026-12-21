@@ -6,7 +6,7 @@ Missing file ⇒ built-in defaults. Partial files merge over defaults.
 ```jsonc
 {
   "provider": "openai",            // default endpoint key
-  "model": "gpt-4o-mini",          // default model ("provider:model" or bare)
+  "model": "gpt-4o-mini",          // default model ID for the selected endpoint
   "providers": {
     "openai":    { "kind": "openai", "base_url": "https://api.openai.com/v1",
                    "api_key_env": "OPENAI_API_KEY" },
@@ -28,7 +28,7 @@ Missing file ⇒ built-in defaults. Partial files merge over defaults.
   },
 
   "context": {
-    "budget_tokens": 8192,         // ≥ 512
+    "budget_tokens": 8192,         // 512..262144
     "summary_trigger_ratio": 0.75,
     "enable_prompt_caching": true,
     "recall_limit": 8
@@ -45,7 +45,7 @@ Missing file ⇒ built-in defaults. Partial files merge over defaults.
 
   "memory": { "enabled": true, "semantic_enabled": false,
               "working_cache_bytes": 1048576, "retention_days": 90 },
-  "monitor": { "enabled": true, "active_interval_ms": 500, "idle_interval_ms": 5000 },
+  "monitor": { "active_interval_ms": 500, "idle_interval_ms": 5000 },
   "modules_dir": "",              // default $AGENTGO_HOME/modules
   "theme": "dark"
 }
@@ -67,12 +67,27 @@ agentgo chat        [-home -approval -model -provider]   interactive TUI
 agentgo headless    [-p/--prompt -session -json …]       one-shot or stdin loop
 agentgo gui                                        desktop GUI (desktopgui tag)
 agentgo modules     list|enable <id>|disable <id>
-agentgo memory      list|forget <id>|export
+agentgo memory      list|search <text>|add <text>|forget <id>|import <file>|export
 agentgo sessions    list
 agentgo credentials set|get|delete <ref>
 agentgo doctor                                 environment sanity checks
 agentgo version
 ```
 
-Credential resolution order per endpoint: `api_key_env` → `api_key_ref`
-(OS keyring, file fallback) → literal `api_key` (discouraged).
+Prefer `api_key_env` or `api_key_ref` (OS keyring, protected-file fallback).
+A populated literal `api_key` takes priority, followed by the environment
+and then the credential reference.
+
+`summary_trigger_ratio=0` disables auxiliary summaries. `recall_limit=0`
+disables automatic memory recall, and `retention_days=0` keeps episodes.
+Retention soft-deletes old episodes at startup. Import accepts a bounded
+export-shaped JSON array and indexes the new entries with untrusted provenance.
+
+The engine accepts four simultaneous turns across distinct sessions.
+`api_tokens_per_minute` reserves estimated prompt and maximum output tokens
+for each provider attempt, including retries. Its burst capacity is half
+the configured per-minute rate, with a minimum of 100 tokens when enabled.
+Requests larger than the burst fail immediately. Rate zero disables the bucket.
+Go's `GOGC` and `GOMEMLIMIT` environment variables tune garbage collection.
+
+See [config.example.json](config.example.json) for a starter Ollama configuration.

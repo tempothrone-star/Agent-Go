@@ -28,41 +28,33 @@ first.
 
 ## Status
 
-Phase 1–4 complete (research → core → UIs). See
-[ROADMAP.md](ROADMAP.md) and [CHANGELOG.md](CHANGELOG.md).
+Agent-Go 0.2.0 provides headless, terminal and optional desktop modes.
+The core streams responses, persists sessions in SQLite with FTS5, and
+runs deterministic utilities through an approval gate. The release CLI
+uses a pure-Go SQLite driver. The bundled word-count WASI command was
+compiled with TinyGo and runs in Wazero.
 
-| Deliverable | State |
-|---|---|
-| Headless UI (one-shot + interactive + NDJSON) | ✅ implemented, tested |
-| TUI (sessions, streaming, permissions, panes) | ✅ implemented, compiles |
-| Desktop GUI (Gio, light/dark, permission modal) | ✅ implemented, behind `-tags desktopgui` |
-| Provider layer (OpenAI, Anthropic, Gemini, +compatibles) | ✅ implemented, tested |
-| Module system (native + WASI sandbox, manifests, integrity) | ✅ implemented, tested + fuzzed |
-| Layered memory + FTS5 recall | ✅ implemented, tested |
-| Context optimizer (token budget, summaries) | ✅ implemented, tested |
-| Security gates + audit + emergency stop | ✅ implemented, tested |
-| Idle resource targets (RSS/CPU/startup) | ✅ **measured: 11 MiB / 0% / 8 ms** |
-| Benchmarks vs Hermes Agent / OpenClaw | ✅ OpenClaw measured ([results](docs/benchmarks/results/comparison-20261221.md)); Hermes blocked on Python ≥ 3.13 |
-| CI, fuzz corpus, race | ✅ workflows + corpus present |
+See [target-hardware measurements](docs/benchmarks/results/ryzen-7520u-20261221.md),
+[architecture and limits](docs/architecture.md), and the [roadmap](ROADMAP.md).
 
 ## Quick start
 
 ```sh
-go build -tags sqlite_fts5 -o agentgo ./cmd/agentgo   # sqlite_fts5: enable FTS5 recall
+CGO_ENABLED=0 go build -trimpath -o agentgo ./cmd/agentgo
 
-# one-shot, headless (NDJSON events with --json)
-export OPENAI_API_KEY=sk-...
-./agentgo headless -p "summarise this repo" --json
-
-# interactive TUI
+# With OPENAI_API_KEY set in your environment
+./agentgo headless -p "Give me a three-item project checklist" --json
 ./agentgo chat
 
-# desktop GUI (Linux needs libxkbcommon + display SDK; see docs/building.md)
-go build -tags "desktopgui sqlite_fts5" -o agentgo-gui ./cmd/agentgo && ./agentgo-gui gui
+# Optional Linux desktop build, after installing the display SDK
+go build -tags desktopgui -o agentgo-desktop ./cmd/agentgo
+./agentgo-desktop gui
 ```
 
-No API key? Point any OpenAI-compatible endpoint at it (Ollama, LM
-Studio, a mock — see `docs/configuration.md`).
+For a local model server, copy [the example configuration](docs/config.example.json)
+to `~/.agentgo/config.json` and enter the model ID already installed on that
+server. See [building and installing](docs/building.md) for executables,
+dependency requirements, and module installation.
 
 ## Layout
 

@@ -39,15 +39,18 @@ func (h *taskHeap) Pop() any {
 	return t
 }
 
-// ErrStopped is returned by Schedule after Stop.
-var ErrStopped = errors.New("scheduler: stopped")
+const maxQueuedTasks = 256
+
+var (
+	ErrStopped   = errors.New("scheduler: stopped")
+	ErrQueueFull = errors.New("scheduler: queue full")
+)
 
 // Scheduler runs due tasks on a single goroutine.
 type Scheduler struct {
 	mu      sync.Mutex
 	tasks   taskHeap
 	byID    map[string]*Task
-	timer   *time.Timer
 	wake    chan struct{}
 	stop    chan struct{}
 	done    chan struct{}
@@ -55,6 +58,7 @@ type Scheduler struct {
 	cancel  context.CancelFunc
 	nextID  int
 	stopped bool
+	started bool
 	// maxConcurrent bounds task goroutines (bounded worker pool, §10).
 	sem chan struct{}
 	wg  sync.WaitGroup
@@ -81,7 +85,12 @@ func New(maxConcurrent int) *Scheduler {
 
 // Start launches the scheduling loop.
 func (s *Scheduler) Start() {
-	go s.loop()
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if !s.started && !s.stopped {
+		s.started = true
+		go s.loop()
+	}
 }
 
 // Schedule registers fn to run at time t. Returns a task id.
@@ -104,6 +113,14 @@ func (s *Scheduler) schedule(t Task) (string, error) {
 	if s.stopped {
 		s.mu.Unlock()
 		return "", ErrStopped
+	}
+	if len(s.tasks) >= maxQueuedTasks {
+		s.mu.Unlock()
+		return "", ErrQueueFull
+	}
+	if t.Fn == nil {
+		s.mu.Unlock()
+		return "", errors.New("scheduler: nil task callback")
 	}
 	s.nextID++
 	t.ID = fmt.Sprintf("task-%d", s.nextID)
@@ -130,6 +147,7 @@ func (s *Scheduler) Cancel(id string) bool {
 		}
 	}
 	delete(s.byID, id)
+	s.signal()
 	return true
 }
 
@@ -144,14 +162,15 @@ func (s *Scheduler) Len() int {
 // their own contexts).
 func (s *Scheduler) Stop() {
 	s.mu.Lock()
-	if s.stopped {
-		s.mu.Unlock()
-		return
+	if !s.stopped {
+		s.stopped = true
+		close(s.stop)
+		s.cancel()
+		if !s.started {
+			close(s.done)
+		}
 	}
-	s.stopped = true
 	s.mu.Unlock()
-	close(s.stop)
-	s.cancel()
 	<-s.done
 	s.wg.Wait()
 }
@@ -167,38 +186,23 @@ func (s *Scheduler) signal() {
 // changes (event-driven, §10).
 func (s *Scheduler) loop() {
 	defer close(s.done)
-	s.timer = time.NewTimer(time.Hour)
-	if !s.timer.Stop() {
-		<-s.timer.C
-	}
+	timer := time.NewTimer(time.Hour)
+	timer.Stop()
+	defer timer.Stop()
 	for {
+		var deadline <-chan time.Time
 		s.mu.Lock()
-		var wait time.Duration
-		if len(s.tasks) == 0 {
-			wait = time.Hour // parked until signal
-		} else {
-			wait = time.Until(s.tasks[0].At)
+		if len(s.tasks) > 0 && len(s.sem) < cap(s.sem) {
+			timer.Reset(max(0, s.tasks[0].At.Sub(s.now())))
+			deadline = timer.C
 		}
 		s.mu.Unlock()
-
-		if wait < 0 {
-			wait = 0
-		}
-		s.timer.Reset(wait)
-
 		select {
 		case <-s.stop:
-			s.timer.Stop()
 			return
 		case <-s.wake:
-			if !s.timer.Stop() {
-				select {
-				case <-s.timer.C:
-				default:
-				}
-			}
-			continue
-		case <-s.timer.C:
+			timer.Stop()
+		case <-deadline:
 			s.runDue()
 		}
 	}
@@ -206,9 +210,9 @@ func (s *Scheduler) loop() {
 
 func (s *Scheduler) runDue() {
 	now := s.now()
-	for {
+	for len(s.sem) < cap(s.sem) {
 		s.mu.Lock()
-		if len(s.tasks) == 0 || s.tasks[0].At.After(now) {
+		if s.stopped || len(s.tasks) == 0 || s.tasks[0].At.After(now) {
 			s.mu.Unlock()
 			return
 		}
@@ -219,26 +223,20 @@ func (s *Scheduler) runDue() {
 			t.At = now.Add(t.Period)
 			heap.Push(&s.tasks, t)
 		}
+		s.sem <- struct{}{}
+		fn := t.Fn
 		s.mu.Unlock()
 
-		// Bounded concurrency: wait for a slot instead of spawning
-		// unbounded goroutines (§10).
 		s.wg.Add(1)
-		go func(task *Task) {
+		go func() {
 			defer s.wg.Done()
-			select {
-			case s.sem <- struct{}{}:
-			case <-s.ctx.Done():
-				return
-			}
-			defer func() { <-s.sem }()
-			// Run each task with the scheduler context; panics are
-			// contained so one bad task cannot kill the loop.
-			func() {
-				defer func() { _ = recover() }()
-				task.Fn(s.ctx)
+			defer func() {
+				_ = recover()
+				<-s.sem
+				s.signal()
 			}()
-		}(t)
+			fn(s.ctx)
+		}()
 	}
 }
 
@@ -290,7 +288,13 @@ func (b *Bucket) Wait(ctx context.Context, n int) error {
 	if b == nil || b.rate <= 0 {
 		return nil
 	}
+	if float64(n) > b.burst {
+		return fmt.Errorf("scheduler: request estimate %d exceeds token burst %.0f", n, b.burst)
+	}
 	for {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		b.mu.Lock()
 		b.refill()
 		if b.tokens >= float64(n) {

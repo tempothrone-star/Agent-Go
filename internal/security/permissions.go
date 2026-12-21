@@ -200,14 +200,22 @@ func (g *Gate) Check(ctx context.Context, actor string, a Action) Decision {
 		if g.OnAsk != nil {
 			g.OnAsk(a)
 		}
-		d = g.approver.Approve(ctx, a)
+		g.mu.Lock()
+		approver := g.approver
+		g.mu.Unlock()
+		d = approver.Approve(ctx, a)
+	}
+	if ctx.Err() != nil {
+		d = Decision{Reason: ctx.Err().Error(), By: "policy"}
 	}
 	if g.audit != nil {
 		decision := "deny"
 		if d.Allowed {
 			decision = "allow"
 		}
-		_ = g.audit.Record(actor, a.String(), decision, d.Reason)
+		if err := g.audit.Record(actor, a.String(), decision, d.Reason); err != nil {
+			return Decision{Reason: "permission audit unavailable", By: "policy"}
+		}
 	}
 	return d
 }

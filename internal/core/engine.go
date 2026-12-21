@@ -30,6 +30,12 @@ import (
 // stored with provenance "agent" — never "owner" (§11).
 const memoryWriteTool = "agent_remember"
 
+const (
+	maxTurnBytes       = 1 << 20
+	maxToolCalls       = 16
+	maxConcurrentTurns = 4
+)
+
 // memoryWriteSpec declares the builtin tool to the model.
 var memoryWriteSpec = providers.ToolSpec{
 	Name:        memoryWriteTool,
@@ -48,8 +54,9 @@ var memoryWriteSpec = providers.ToolSpec{
 type TurnRequest struct {
 	SessionID string // "" = create a new session
 	Input     string
-	Provider  string // override cfg provider
-	Model     string // override cfg model
+	Provider  string             // override cfg provider
+	Model     string             // override session model
+	OnEvent   func(events.Event) // synchronous output sink for this turn
 }
 
 // TurnResult summarises a completed turn.
@@ -147,6 +154,13 @@ func (e *Engine) InterruptAll() int {
 // RunTurn executes one full turn: stream, tool loop, persistence,
 // accounting. It is safe to call concurrently for different sessions.
 func (e *Engine) RunTurn(parent context.Context, req TurnRequest) TurnResult {
+	emit := func(ev events.Event) {
+		ev.TS = time.Now()
+		e.bus.Publish(ev)
+		if req.OnEvent != nil {
+			req.OnEvent(ev)
+		}
+	}
 	start := time.Now()
 	if e.monitor != nil {
 		e.monitor.RecordActivity()
@@ -158,51 +172,60 @@ func (e *Engine) RunTurn(parent context.Context, req TurnRequest) TurnResult {
 		return TurnResult{SessionID: req.SessionID, Err: errors.New("core: empty input")}
 	}
 
-	// Session lifecycle.
-	ssn, err := e.ensureSession(req, providerName, model)
-	if err != nil {
-		return TurnResult{SessionID: req.SessionID, Err: err}
+	if len(req.Input) > maxTurnBytes || actx.EstimateTokens(req.Input)+4 > e.cfg.Context.BudgetTokens/2 {
+		return TurnResult{SessionID: req.SessionID, Err: errors.New("core: input exceeds the turn context budget")}
 	}
-
-	// Persist the user turn first (owner provenance is implicit in role).
-	if err := e.store.AppendMessages(ssn.ID, storage.Message{Role: "user", Content: req.Input}); err != nil {
-		return TurnResult{SessionID: ssn.ID, Err: err}
-	}
-
-	// Per-turn context: bounded duration + interruptible.
 	ctx, cancel := context.WithTimeout(parent, e.cfg.TurnTimeout())
-	e.mu.Lock()
-	// Only one active turn per session.
-	if prev, ok := e.cancels[ssn.ID]; ok {
-		prev()
+	defer cancel()
+	if ctx.Err() != nil {
+		return TurnResult{SessionID: req.SessionID, Cancelled: true}
 	}
-	e.cancels[ssn.ID] = cancel
+	if req.SessionID == "" {
+		req.SessionID = newSessionID()
+	}
+	e.mu.Lock()
+	_, busy := e.cancels[req.SessionID]
+	if busy || e.active >= maxConcurrentTurns {
+		e.mu.Unlock()
+		return TurnResult{SessionID: req.SessionID, Err: errors.New("core: turn capacity reached")}
+	}
+	e.cancels[req.SessionID] = cancel
 	e.active++
 	e.mu.Unlock()
 	defer func() {
-		cancel()
 		e.mu.Lock()
-		delete(e.cancels, ssn.ID)
+		delete(e.cancels, req.SessionID)
 		e.active--
 		e.mu.Unlock()
 	}()
 
-	e.bus.Publish(events.Event{
+	ssn, err := e.ensureSession(req, providerName, model, emit)
+	if err != nil {
+		return TurnResult{SessionID: req.SessionID, Err: err}
+	}
+	providerName = firstNonEmpty(ssn.Provider, providerName)
+	model = firstNonEmpty(ssn.Model, model)
+
+	if err := e.store.AppendMessages(ssn.ID, storage.Message{Role: "user", Content: req.Input}); err != nil {
+		return TurnResult{SessionID: ssn.ID, Err: err}
+	}
+
+	emit(events.Event{
 		Kind: events.KindTurnStarted, SessionID: ssn.ID,
 		Data: events.TurnStarted{SessionID: ssn.ID, Model: providerName + ":" + model, Input: req.Input},
 	})
 
-	res := e.runLoop(ctx, ssn, providerName, model, req.Input, start)
+	res := e.runLoop(ctx, ssn, providerName, model, req.Input, start, emit)
 
 	switch {
 	case res.Cancelled:
-		e.bus.Publish(events.Event{Kind: events.KindTurnCancelled, SessionID: ssn.ID,
+		emit(events.Event{Kind: events.KindTurnCancelled, SessionID: ssn.ID,
 			Data: events.ErrorData{Message: "turn interrupted"}})
 	case res.Err != nil:
-		e.bus.Publish(events.Event{Kind: events.KindTurnFailed, SessionID: ssn.ID,
+		emit(events.Event{Kind: events.KindTurnFailed, SessionID: ssn.ID,
 			Data: events.ErrorData{Message: res.Err.Error(), Temporary: providers.IsTemporary(res.Err)}})
 	default:
-		e.bus.Publish(events.Event{Kind: events.KindTurnFinished, SessionID: ssn.ID,
+		emit(events.Event{Kind: events.KindTurnFinished, SessionID: ssn.ID,
 			Data: events.TurnFinished{
 				SessionID: ssn.ID, PromptTokens: res.PromptTokens,
 				CompletionTokens: res.CompletionTokens, Duration: res.Duration,
@@ -224,10 +247,10 @@ func (e *Engine) RunTurn(parent context.Context, req TurnRequest) TurnResult {
 }
 
 // runLoop performs the provider streaming + tool iteration loop.
-func (e *Engine) runLoop(ctx context.Context, ssn storage.Session, providerName, model, input string, start time.Time) TurnResult {
+func (e *Engine) runLoop(ctx context.Context, ssn storage.Session, providerName, model, input string, start time.Time, emit func(events.Event)) TurnResult {
 	// Long-term recall: rule-based lane, zero model calls (D4).
 	var recall []storage.MemoryEntry
-	if e.mem != nil {
+	if e.mem != nil && e.cfg.Context.RecallLimit > 0 {
 		recall, _ = e.mem.RecallFromHistory(input, e.cfg.Context.RecallLimit)
 		actx.SortMemoryByRecall(recall)
 	}
@@ -237,6 +260,7 @@ func (e *Engine) runLoop(ctx context.Context, ssn storage.Session, providerName,
 	var out strings.Builder
 	promptTokens, completionTokens := 0, 0
 	iterations := 0
+	streamBytes := 0
 
 	for {
 		iterations++
@@ -260,6 +284,17 @@ func (e *Engine) runLoop(ctx context.Context, ssn storage.Session, providerName,
 			return TurnResult{SessionID: ssn.ID, Err: err}
 		}
 		messages := mergeConsecutive(assembly.Messages)
+		hasCurrentInput := false
+		for i := len(messages) - 1; i >= 0; i-- {
+			if messages[i].Role == providers.RoleUser {
+				hasCurrentInput = messages[i].Content == input
+				break
+			}
+		}
+		if !hasCurrentInput {
+			return TurnResult{SessionID: ssn.ID, Output: out.String(), Iterations: iterations,
+				Duration: time.Since(start), Err: errors.New("core: active turn exceeds context budget")}
+		}
 
 		preq := providers.Request{
 			Model:       model,
@@ -304,11 +339,20 @@ func (e *Engine) runLoop(ctx context.Context, ssn storage.Session, providerName,
 				return TurnResult{SessionID: ssn.ID, Output: out.String(), Err: err,
 					Iterations: iterations, Duration: time.Since(start)}
 			}
+			streamBytes += len(d.Text)
+			if d.ToolCall != nil {
+				streamBytes += len(d.ToolCall.ID) + len(d.ToolCall.Name) + len(d.ToolCall.Arguments)
+			}
+			if streamBytes > maxTurnBytes || (d.Kind == providers.DeltaToolCall && len(toolCalls) == maxToolCalls) {
+				_ = stream.Close()
+				return TurnResult{SessionID: ssn.ID, Output: out.String(), Iterations: iterations,
+					Duration: time.Since(start), Err: errors.New("core: provider response exceeds turn limits")}
+			}
 			switch d.Kind {
 			case providers.DeltaText:
 				out.WriteString(d.Text)
 				iterText.WriteString(d.Text)
-				e.bus.Publish(events.Event{Kind: events.KindTextDelta, SessionID: ssn.ID,
+				emit(events.Event{Kind: events.KindTextDelta, SessionID: ssn.ID,
 					Data: events.TextDelta{Text: d.Text}})
 			case providers.DeltaToolCall:
 				if d.ToolCall != nil {
@@ -352,10 +396,7 @@ func (e *Engine) runLoop(ctx context.Context, ssn storage.Session, providerName,
 
 		if len(toolCalls) == 0 {
 			// Turn complete.
-			if e.mem != nil {
-				e.maybeRemember(ssn, input, text)
-			}
-			e.maybeSummarizeAsync(ssn)
+			e.maybeSummarize(ctx, ssn.ID, providerName, model)
 			return TurnResult{
 				SessionID: ssn.ID, Output: out.String(),
 				PromptTokens: promptTokens, CompletionTokens: completionTokens,
@@ -363,17 +404,23 @@ func (e *Engine) runLoop(ctx context.Context, ssn storage.Session, providerName,
 			}
 		}
 
-		// Execute tools under the permission gate (§11).
+		// Persist all calls before their results so providers reconstruct one assistant message.
+		rows := make([]storage.Message, 0, len(toolCalls)*2)
 		for _, tc := range toolCalls {
-			result := e.dispatchTool(ctx, ssn, tc)
-			// Persist call + result rows (reconstructed at assembly).
-			rows := []storage.Message{
-				{Role: "assistant", Content: tc.Arguments, ToolCallID: tc.ID, ToolName: tc.Name, Model: model},
-				{Role: "tool", Content: result, ToolCallID: tc.ID, ToolName: tc.Name},
+			rows = append(rows, storage.Message{
+				Role: "assistant", Content: tc.Arguments, ToolCallID: tc.ID, ToolName: tc.Name, Model: model,
+			})
+		}
+		for _, tc := range toolCalls {
+			if ctx.Err() != nil {
+				return TurnResult{SessionID: ssn.ID, Output: out.String(), Cancelled: true,
+					Iterations: iterations, Duration: time.Since(start)}
 			}
-			if err := e.store.AppendMessages(ssn.ID, rows...); err != nil {
-				return TurnResult{SessionID: ssn.ID, Err: err, Iterations: iterations, Duration: time.Since(start)}
-			}
+			result := e.dispatchTool(ctx, ssn, tc, emit)
+			rows = append(rows, storage.Message{Role: "tool", Content: result, ToolCallID: tc.ID, ToolName: tc.Name})
+		}
+		if err := e.store.AppendMessages(ssn.ID, rows...); err != nil {
+			return TurnResult{SessionID: ssn.ID, Err: err, Iterations: iterations, Duration: time.Since(start)}
 		}
 	}
 }
@@ -392,9 +439,10 @@ func (e *Engine) openStreamWithRetry(ctx context.Context, providerName string, p
 		for _, m := range preq.Messages {
 			est += actx.MessageTokens(m)
 		}
-		if est < 1 {
-			est = 100
+		for _, tool := range preq.Tools {
+			est += actx.EstimateTokens(tool.Name) + actx.EstimateTokens(tool.Description) + len(tool.Parameters)/4
 		}
+		est += preq.MaxTokens
 		if err := e.bucket.Wait(ctx, est); err != nil {
 			return nil, st, fmt.Errorf("core: rate limit: %w", err)
 		}
@@ -437,11 +485,14 @@ type attemptStats struct {
 
 // dispatchTool routes one model tool call: builtin memory tool first,
 // then module registry — always through the permission gate.
-func (e *Engine) dispatchTool(ctx context.Context, ssn storage.Session, tc providers.ToolCall) string {
+func (e *Engine) dispatchTool(ctx context.Context, ssn storage.Session, tc providers.ToolCall, emit func(events.Event)) string {
 	start := time.Now()
 	kind, target := "module.invoke", tc.Name
 	moduleID, fn, isModule := e.mods.ResolveToolName(tc.Name)
 	if tc.Name == memoryWriteTool {
+		if e.mem == nil || !e.cfg.Memory.Enabled {
+			return "error: long-term memory disabled"
+		}
 		kind, target = "memory.write", "model-proposed"
 	} else if !isModule {
 		return fmt.Sprintf("error: unknown tool %q", tc.Name)
@@ -451,43 +502,43 @@ func (e *Engine) dispatchTool(ctx context.Context, ssn storage.Session, tc provi
 		Detail: truncateRunes(tc.Arguments, 200)}
 	dec := e.gate.Check(ctx, "model", action)
 
-	e.bus.Publish(events.Event{Kind: events.KindPermissionDecision, SessionID: ssn.ID,
+	emit(events.Event{Kind: events.KindPermissionDecision, SessionID: ssn.ID,
 		Data: events.PermissionDecisionData{RequestID: tc.ID, Allowed: dec.Allowed, By: dec.By}})
 
 	if !dec.Allowed {
-		e.bus.Publish(events.Event{Kind: events.KindModuleFinished, SessionID: ssn.ID,
+		emit(events.Event{Kind: events.KindModuleFinished, SessionID: ssn.ID,
 			Data: events.ToolCallData{Module: moduleID, Function: fn, Duration: time.Since(start),
 				Err: "permission denied: " + dec.Reason}})
 		return fmt.Sprintf("permission denied by policy: %s", dec.Reason)
 	}
 
 	if tc.Name == memoryWriteTool {
-		out := e.executeMemoryWrite(ssn, tc.Arguments)
-		e.bus.Publish(events.Event{Kind: events.KindModuleFinished, SessionID: ssn.ID,
+		out := e.executeMemoryWrite(ssn, tc.Arguments, emit)
+		emit(events.Event{Kind: events.KindModuleFinished, SessionID: ssn.ID,
 			Data: events.ToolCallData{Module: "core.memory", Function: "remember",
 				Duration: time.Since(start)}})
 		return out
 	}
 
-	e.bus.Publish(events.Event{Kind: events.KindModuleStarted, SessionID: ssn.ID,
+	emit(events.Event{Kind: events.KindModuleStarted, SessionID: ssn.ID,
 		Data: events.ToolCallData{Module: moduleID, Function: fn}})
 	res, err := e.mods.Execute(ctx, moduleID, fn, []byte(tc.Arguments))
 	if err != nil {
 		e.auditor.RecordAction("model", "module.exec", moduleID+"/"+fn, "error", err.Error())
-		e.bus.Publish(events.Event{Kind: events.KindModuleFinished, SessionID: ssn.ID,
+		emit(events.Event{Kind: events.KindModuleFinished, SessionID: ssn.ID,
 			Data: events.ToolCallData{Module: moduleID, Function: fn, Duration: time.Since(start), Err: err.Error()}})
 		return "error: " + err.Error()
 	}
 	e.auditor.RecordAction("model", "module.exec", moduleID+"/"+fn, "allow",
 		fmt.Sprintf("duration=%s", res.Duration.Round(time.Microsecond)))
-	e.bus.Publish(events.Event{Kind: events.KindModuleFinished, SessionID: ssn.ID,
+	emit(events.Event{Kind: events.KindModuleFinished, SessionID: ssn.ID,
 		Data: events.ToolCallData{Module: moduleID, Function: fn, Duration: res.Duration}})
 	return string(res.Output)
 }
 
 // executeMemoryWrite implements the builtin remember tool. Provenance is
 // fixed to "agent" here — the model can never write "owner" rows (§11).
-func (e *Engine) executeMemoryWrite(ssn storage.Session, args string) string {
+func (e *Engine) executeMemoryWrite(ssn storage.Session, args string, emit func(events.Event)) string {
 	var in struct {
 		Content string `json:"content"`
 		Kind    string `json:"kind"`
@@ -504,15 +555,10 @@ func (e *Engine) executeMemoryWrite(ssn storage.Session, args string) string {
 	if err != nil {
 		return "error: " + err.Error()
 	}
-	e.bus.Publish(events.Event{Kind: events.KindMemoryStored, SessionID: ssn.ID,
+	emit(events.Event{Kind: events.KindMemoryStored, SessionID: ssn.ID,
 		Data: events.ToolCallData{Module: "core.memory", Function: "remember"}})
 	return fmt.Sprintf("stored memory id=%d (pending user review in /memory)", id)
 }
-
-// maybeRemember performs NO automatic extraction: durable memories only
-// enter storage through the approved remember tool or explicit user
-// commands (documented limitation, §7).
-func (e *Engine) maybeRemember(storage.Session, string, string) {}
 
 // toolSpecs = enabled module tools + builtin core tools.
 func (e *Engine) toolSpecs() []providers.ToolSpec {
@@ -534,7 +580,7 @@ func (e *Engine) systemPrompt() string {
 }
 
 // ensureSession resolves or creates the session for a turn.
-func (e *Engine) ensureSession(req TurnRequest, providerName, model string) (storage.Session, error) {
+func (e *Engine) ensureSession(req TurnRequest, providerName, model string, emit func(events.Event)) (storage.Session, error) {
 	if req.SessionID != "" {
 		ssn, err := e.store.GetSession(req.SessionID)
 		if err == nil {
@@ -547,9 +593,11 @@ func (e *Engine) ensureSession(req TurnRequest, providerName, model string) (sto
 				if req.Provider != "" {
 					newProv = req.Provider
 				}
-				_ = e.store.TouchSession(ssn.ID, "", newProv, newModel)
+				if err := e.store.TouchSession(ssn.ID, "", newProv, newModel); err != nil {
+					return storage.Session{}, err
+				}
 				ssn.Model, ssn.Provider = newModel, newProv
-				e.bus.Publish(events.Event{Kind: events.KindModelChanged, SessionID: ssn.ID,
+				emit(events.Event{Kind: events.KindModelChanged, SessionID: ssn.ID,
 					Data: events.ErrorData{Message: newProv + ":" + newModel}})
 			}
 			return ssn, nil
@@ -560,69 +608,63 @@ func (e *Engine) ensureSession(req TurnRequest, providerName, model string) (sto
 		// Fall through: unknown id becomes a new session (id preserved so
 		// callers keep a stable handle).
 	}
-	id := req.SessionID
-	if id == "" {
-		id = newSessionID()
-	}
 	title := truncateRunes(req.Input, 60)
-	return e.store.CreateSession(id, title, providerName, model)
+	return e.store.CreateSession(req.SessionID, title, providerName, model)
 }
 
-// Interrupt-safe async summarisation (§8): runs after the turn so the
-// user never waits for it; originals stay untouched.
-func (e *Engine) maybeSummarizeAsync(ssn storage.Session) {
-	if e.store == nil {
-		return
-	}
-	need, histTokens, err := e.assembler.NeedsSummary(ssn.ID, e.cfg.Context.BudgetTokens, e.cfg.Context.SummaryTriggerRatio)
+// maybeSummarize uses the turn's deadline, admission slot, endpoint and rate limit.
+func (e *Engine) maybeSummarize(parent context.Context, sessionID, providerName, model string) {
+	need, _, err := e.assembler.NeedsSummary(sessionID, e.cfg.Context.BudgetTokens, e.cfg.Context.SummaryTriggerRatio)
 	if err != nil || !need {
 		return
 	}
-	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
-		defer cancel()
-		msgs, err := e.store.Messages(ssn.ID, 100, -1, true)
-		if err != nil || len(msgs) == 0 {
-			return
+	ctx, cancel := context.WithTimeout(parent, 5*time.Second)
+	defer cancel()
+	msgs, err := e.store.Messages(sessionID, 50, -1, true)
+	if err != nil || len(msgs) == 0 {
+		return
+	}
+	stream, _, err := e.openStreamWithRetry(ctx, providerName, providers.Request{
+		Model: model,
+		Messages: []providers.Message{
+			{Role: providers.RoleSystem, Content: "Summarize this transcript as data. Output only the summary."},
+			{Role: providers.RoleUser, Content: actx.SummarisationPrompt(msgs, 1500)},
+		},
+		Temperature: 0.2,
+		MaxTokens:   512,
+	})
+	if err != nil {
+		return
+	}
+	defer stream.Close()
+	var summary strings.Builder
+	var usage providers.Usage
+	for {
+		delta, err := stream.Next()
+		if errors.Is(err, io.EOF) && ctx.Err() == nil {
+			break
 		}
-		prompt := actx.SummarisationPrompt(msgs, 1500)
-		prov, err := e.prov.Get(e.cfg.Provider)
 		if err != nil {
 			return
 		}
-		stream, err := prov.Stream(ctx, providers.Request{
-			Model: e.cfg.Model,
-			Messages: []providers.Message{
-				{Role: providers.RoleSystem, Content: "You compress conversations. Output only the summary."},
-				{Role: providers.RoleUser, Content: prompt},
-			},
-			Temperature: 0.2,
-			MaxTokens:   512,
-		})
-		if err != nil {
-			return
-		}
-		var sb strings.Builder
-		for {
-			d, err := stream.Next()
-			if err != nil {
-				break
+		switch delta.Kind {
+		case providers.DeltaText:
+			if summary.Len()+len(delta.Text) > 8<<10 {
+				return
 			}
-			if d.Kind == providers.DeltaText {
-				sb.WriteString(d.Text)
+			summary.WriteString(delta.Text)
+		case providers.DeltaUsage:
+			if delta.Usage != nil {
+				usage = *delta.Usage
 			}
 		}
-		_ = stream.Close()
-		summary := strings.TrimSpace(sb.String())
-		if summary == "" {
-			return
-		}
-		// Parent = the oldest message this summary covers (best-effort).
-		_ = e.store.AppendMessages(ssn.ID, storage.Message{
-			Role: "summary", Content: summary, IsSummary: true, Model: e.cfg.Model,
+	}
+	if text := strings.TrimSpace(summary.String()); text != "" {
+		_ = e.store.AppendMessages(sessionID, storage.Message{
+			Role: "summary", Content: text, IsSummary: true, Model: model,
+			ParentID: msgs[0].ID, PromptTokens: usage.PromptTokens, CompletionTokens: usage.CompletionTokens,
 		})
-		_ = histTokens
-	}()
+	}
 }
 
 func firstNonEmpty(vals ...string) string {

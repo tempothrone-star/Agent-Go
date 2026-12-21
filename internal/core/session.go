@@ -12,15 +12,9 @@ import (
 // without coordination; no external dependency).
 func newSessionID() string {
 	var b [16]byte
-	if _, err := rand.Read(b[:]); err != nil {
-		// crypto/rand failing is fatal for ids; fall back to a
-		// timestamp-derived id rather than panicking in UI paths.
-		return "s-" + hex.EncodeToString([]byte(mustNow()))
-	}
+	rand.Read(b[:])
 	return hex.EncodeToString(b[:])
 }
-
-func mustNow() string { return "t" }
 
 // mergeConsecutive folds adjacent same-role assistant messages into one
 // message (multiple persisted tool-call rows become a single assistant

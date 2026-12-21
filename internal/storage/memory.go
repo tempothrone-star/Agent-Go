@@ -40,6 +40,9 @@ func (s *Store) PutMemory(e MemoryEntry) (int64, error) {
 	if e.Kind == "" {
 		e.Kind = "fact"
 	}
+	if !ValidMemoryKind(e.Kind) || strings.TrimSpace(e.Content) == "" || len(e.Content) > 1<<20 {
+		return 0, fmt.Errorf("storage: invalid memory kind or content")
+	}
 	now := nowMS()
 	res, err := s.db.Exec(
 		`INSERT INTO memory(kind,content,provenance,session_id,origin,created_at,updated_at)

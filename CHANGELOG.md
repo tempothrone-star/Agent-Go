@@ -4,7 +4,25 @@ All notable changes to this project are documented here. Format loosely
 follows [Keep a Changelog](https://keepachangelog.com/); versions are
 pre-1.0 until the release checklist in ROADMAP.md completes.
 
-## [Unreleased]
+## [0.2.0] — 2026-12-21
+
+- Defaulted to pure-Go SQLite with FTS5 and added an FTS backfill for existing
+  stores. The C SQLite driver remains selectable at build time.
+- Added checksummed cross-platform builds, a runnable configuration example
+  and a process benchmark for local modes and reference CLIs.
+- Bounded concurrent turns and provider streams, serialized turns per
+  session, capped scheduler admission, and kept model selections across resumed turns. Headless output
+  preserves streaming events and automatically continues its session.
+- Added validated memory import, episode expiry on startup and
+  owner-provenance recall. Summaries carry lineage and use the turn's
+  provider, timeout and rate limit.
+- Enforced module manifests, digest-pinned enablement and schema validation.
+  Rebuilt the WASI demo with fresh instances with TinyGo and bounded the cache of
+  compiled modules.
+- Fixed session history, module switches and event-driven rendering in the
+  terminal and desktop interfaces.
+
+## [0.1.0]
 
 ### Added
 

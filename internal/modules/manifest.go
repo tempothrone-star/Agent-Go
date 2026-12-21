@@ -10,6 +10,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -57,9 +58,11 @@ type ModuleLimits struct {
 
 // Function is one callable with a JSON-Schema parameters object.
 type Function struct {
-	Name        string          `json:"name"`
-	Description string          `json:"description"`
-	Parameters  json.RawMessage `json:"parameters"`
+	Name          string          `json:"name"`
+	Description   string          `json:"description"`
+	Parameters    json.RawMessage `json:"parameters"`
+	ResultSchema  json.RawMessage `json:"result_schema,omitempty"`
+	input, output *schema
 	// Deterministic marks pure functions (safe to memoise; required for
 	// native math/text/data utilities).
 	Deterministic bool `json:"deterministic,omitempty"`
@@ -84,7 +87,19 @@ func (m *Manifest) Validate() error {
 	default:
 		return fmt.Errorf("modules: kind must be native|wasm, got %q", m.Kind)
 	}
+	if m.Limits.MemoryBytes < 0 || m.Limits.MemoryBytes > 64<<20 ||
+		m.Limits.WallMS < 0 || m.Limits.WallMS > 60000 ||
+		m.Limits.MaxOutputBytes < 0 || m.Limits.MaxOutputBytes > 1<<20 {
+		return fmt.Errorf("modules: invalid resource limits for %q", m.ID)
+	}
 	if m.Kind == "wasm" {
+		hash, err := hex.DecodeString(m.SHA256)
+		if err != nil || len(hash) != sha256.Size {
+			return fmt.Errorf("modules: wasm module %q requires a SHA-256 digest", m.ID)
+		}
+		if len(m.Functions) != 1 {
+			return fmt.Errorf("modules: WASI command %q requires exactly one function", m.ID)
+		}
 		if m.Entry == "" {
 			return fmt.Errorf("modules: wasm module %q needs entry", m.ID)
 		}
@@ -100,7 +115,7 @@ func (m *Manifest) Validate() error {
 	}
 	for _, c := range m.Capabilities {
 		switch c {
-		case "none", "fs.read", "net.fetch", "clock":
+		case "none":
 		default:
 			return fmt.Errorf("modules: unknown capability %q", c)
 		}
@@ -121,8 +136,19 @@ func (m *Manifest) Validate() error {
 		if len(f.Parameters) == 0 {
 			f.Parameters = json.RawMessage(`{"type":"object"}`)
 		}
-		if !json.Valid(f.Parameters) {
-			return fmt.Errorf("modules: function %q has invalid parameters schema", f.Name)
+		input, err := parseSchema(f.Parameters)
+		if err != nil {
+			return fmt.Errorf("modules: function %q parameters schema: %w", f.Name, err)
+		}
+		if input.Type != "object" {
+			return fmt.Errorf("modules: function %q parameters schema requires type object", f.Name)
+		}
+		f.input = input
+		if len(f.ResultSchema) > 0 {
+			f.output, err = parseSchema(f.ResultSchema)
+			if err != nil {
+				return fmt.Errorf("modules: function %q result schema: %w", f.Name, err)
+			}
 		}
 	}
 	return nil
@@ -131,7 +157,7 @@ func (m *Manifest) Validate() error {
 // LoadManifest reads and validates manifest.json from dir.
 func LoadManifest(dir string) (Manifest, string, error) {
 	var m Manifest
-	b, err := os.ReadFile(filepath.Join(dir, "manifest.json"))
+	b, err := readModuleFile(dir, "manifest.json", 128<<10)
 	if err != nil {
 		return m, "", fmt.Errorf("modules: read manifest in %s: %w", dir, err)
 	}
@@ -149,29 +175,41 @@ func (m Manifest) ArtifactPath(dir string) string {
 	return filepath.Join(dir, m.Entry)
 }
 
-// HashFile returns the sha256 hex of a file (integrity checks).
-func HashFile(path string) (string, error) {
-	b, err := os.ReadFile(path)
+const maxArtifactBytes = 8 << 20
+
+func readModuleFile(dir, name string, maxBytes int64) ([]byte, error) {
+	root, err := os.OpenRoot(dir)
 	if err != nil {
-		return "", err
+		return nil, err
 	}
-	sum := sha256.Sum256(b)
-	return hex.EncodeToString(sum[:]), nil
+	defer root.Close()
+	info, err := root.Stat(name)
+	if err != nil {
+		return nil, err
+	}
+	if !info.Mode().IsRegular() || info.Size() > maxBytes {
+		return nil, fmt.Errorf("modules: %s must be a regular file no larger than %d bytes", name, maxBytes)
+	}
+	file, err := root.Open(name)
+	if err != nil {
+		return nil, err
+	}
+	defer file.Close()
+	data, err := io.ReadAll(io.LimitReader(file, maxBytes+1))
+	if int64(len(data)) > maxBytes {
+		return nil, fmt.Errorf("modules: %s exceeds %d bytes", name, maxBytes)
+	}
+	return data, err
 }
 
-// VerifyArtifact checks the on-disk artifact against the manifest hash.
-// Empty manifest hash means "not pinned" (allowed only for local dev
-// modules; installs should pin).
-func (m Manifest) VerifyArtifact(dir string) error {
-	if m.Kind != "wasm" || m.SHA256 == "" {
-		return nil
-	}
-	got, err := HashFile(m.ArtifactPath(dir))
+func (m Manifest) verifiedArtifact(dir string) ([]byte, error) {
+	data, err := readModuleFile(dir, m.Entry, maxArtifactBytes)
 	if err != nil {
-		return fmt.Errorf("modules: hash %s: %w", m.ID, err)
+		return nil, fmt.Errorf("modules: read artifact for %s: %w", m.ID, err)
 	}
-	if !strings.EqualFold(got, m.SHA256) {
-		return fmt.Errorf("modules: integrity check failed for %s: sha256 %s != manifest %s", m.ID, got, m.SHA256)
+	sum := sha256.Sum256(data)
+	if !strings.EqualFold(hex.EncodeToString(sum[:]), m.SHA256) {
+		return nil, fmt.Errorf("modules: integrity check failed for %s", m.ID)
 	}
-	return nil
+	return data, nil
 }

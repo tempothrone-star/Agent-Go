@@ -2,7 +2,6 @@ package modules
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -32,10 +31,6 @@ type NativeModule struct {
 type Options struct {
 	// Dir is the wasm module search root (each subdir = one module).
 	Dir string
-	// ReuseInstances / InstanceTTL tune the instance cache (benchmarked
-	// in benchmarks/module_init_test.go; default: fresh per call).
-	ReuseInstances bool
-	InstanceTTL    time.Duration
 	// DefaultWallMS applies when the manifest sets no WallMS.
 	DefaultWallMS int64
 	// Store persists enablement (optional; memory-only without it).
@@ -61,13 +56,14 @@ type Result struct {
 // Registry tracks native + wasm modules and dispatches invocations.
 // It is safe for concurrent use.
 type Registry struct {
-	mu       sync.Mutex
-	opts     Options
-	native   map[string]*NativeModule
-	manifest map[string]Manifest
-	dirs     map[string]string // module id -> artifact dir
-	broken   map[string]string // module id -> error
-	enabled  map[string]bool
+	mu        sync.Mutex
+	opts      Options
+	native    map[string]*NativeModule
+	manifest  map[string]Manifest
+	dirs      map[string]string // module id -> artifact dir
+	broken    map[string]string // module id -> error
+	enabled   map[string]bool
+	persisted map[[2]string]storage.ModuleStateRow
 	// toolName -> (module, function) reverse lookup for provider calls.
 	toolIndex map[string][2]string
 	// stats
@@ -81,9 +77,6 @@ func New(opts Options) *Registry {
 	if opts.DefaultWallMS <= 0 {
 		opts.DefaultWallMS = 5000
 	}
-	if opts.InstanceTTL <= 0 {
-		opts.InstanceTTL = 60 * time.Second
-	}
 	r := &Registry{
 		opts:      opts,
 		native:    map[string]*NativeModule{},
@@ -92,7 +85,8 @@ func New(opts Options) *Registry {
 		broken:    map[string]string{},
 		enabled:   map[string]bool{},
 		toolIndex: map[string][2]string{},
-		host:      newWASMHost(opts.ReuseInstances, opts.InstanceTTL),
+		persisted: map[[2]string]storage.ModuleStateRow{},
+		host:      newWASMHost(),
 	}
 	r.loadPersisted()
 	return r
@@ -127,16 +121,14 @@ func (r *Registry) RegisterNative(m NativeModule) error {
 	defer r.mu.Unlock()
 	r.native[m.Manifest.ID] = &m
 	r.manifest[m.Manifest.ID] = m.Manifest
-	if _, ok := r.enabled[m.Manifest.ID]; !ok {
-		r.enabled[m.Manifest.ID] = true // native builtins default on
-	}
+	state, found := r.persisted[[2]string{m.Manifest.ID, m.Manifest.Version}]
+	r.enabled[m.Manifest.ID] = !found || state.Enabled
 	r.reindexLocked()
 	return nil
 }
 
-// ScanWasm discovers modules under dir (subdirs containing
-// manifest.json). Integrity is verified here — a tampered artifact marks
-// the module broken and it will not execute (§11).
+// ScanWasm discovers manifests without loading the artifacts. Enablement and
+// compilation verify the artifact digest.
 func (r *Registry) ScanWasm(dir string) error {
 	if dir == "" {
 		return nil
@@ -164,27 +156,16 @@ func (r *Registry) ScanWasm(dir string) error {
 		if m.Kind != "wasm" {
 			continue
 		}
-		if err := m.VerifyArtifact(sub); err != nil {
-			r.mu.Lock()
-			r.broken[m.ID] = err.Error()
-			r.manifest[m.ID] = m
-			r.mu.Unlock()
-			continue
-		}
-		if _, err := os.Stat(m.ArtifactPath(sub)); err != nil {
-			r.mu.Lock()
-			r.broken[m.ID] = "artifact missing: " + m.Entry
-			r.manifest[m.ID] = m
-			r.mu.Unlock()
-			continue
-		}
 		r.mu.Lock()
+		if _, exists := r.manifest[m.ID]; exists {
+			r.broken["dir:"+e.Name()] = "duplicate module ID: " + m.ID
+			r.mu.Unlock()
+			continue
+		}
 		r.manifest[m.ID] = m
 		r.dirs[m.ID] = sub
-		delete(r.broken, m.ID)
-		if _, ok := r.enabled[m.ID]; !ok {
-			r.enabled[m.ID] = false // wasm modules start disabled (§6)
-		}
+		state := r.persisted[[2]string{m.ID, m.Version}]
+		r.enabled[m.ID] = state.Enabled && strings.EqualFold(state.SHA256, m.SHA256)
 		r.mu.Unlock()
 	}
 	r.mu.Lock()
@@ -202,21 +183,8 @@ func (r *Registry) loadPersisted() {
 		return
 	}
 	for _, s := range states {
-		r.enabled[s.ID] = s.Enabled
+		r.persisted[[2]string{s.ID, s.Version}] = s
 	}
-}
-
-func (r *Registry) persist(id string) {
-	if r.opts.Store == nil {
-		return
-	}
-	m, ok := r.manifest[id]
-	if !ok {
-		return
-	}
-	_ = r.opts.Store.UpsertModuleState(storage.ModuleStateRow{
-		ID: id, Version: m.Version, Enabled: r.enabled[id], SHA256: m.SHA256,
-	})
 }
 
 // reindexLocked rebuilds the tool-name index (call with mu held).
@@ -224,7 +192,12 @@ func (r *Registry) reindexLocked() {
 	r.toolIndex = map[string][2]string{}
 	for id, m := range r.manifest {
 		for _, f := range m.Functions {
-			r.toolIndex[ToolNameFor(id, f.Name)] = [2]string{id, f.Name}
+			name := ToolNameFor(id, f.Name)
+			if _, exists := r.toolIndex[name]; exists {
+				r.toolIndex[name] = [2]string{}
+			} else {
+				r.toolIndex[name] = [2]string{id, f.Name}
+			}
 		}
 	}
 }
@@ -247,7 +220,7 @@ func (r *Registry) ResolveToolName(tool string) (moduleID, fn string, ok bool) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	v, ok := r.toolIndex[tool]
-	if !ok {
+	if !ok || v[0] == "" || !r.enabled[v[0]] {
 		return "", "", false
 	}
 	return v[0], v[1], true
@@ -284,17 +257,24 @@ func (r *Registry) List() []Info {
 // going through the approval gate).
 func (r *Registry) SetEnabled(id string, on bool) error {
 	r.mu.Lock()
-	if _, ok := r.manifest[id]; !ok {
-		r.mu.Unlock()
+	defer r.mu.Unlock()
+	m, ok := r.manifest[id]
+	if !ok {
 		return fmt.Errorf("modules: unknown module %q", id)
 	}
-	if reason, bad := r.broken[id]; bad && on {
-		r.mu.Unlock()
-		return fmt.Errorf("modules: cannot enable %s: %s", id, reason)
+	if on && m.Kind == "wasm" {
+		if _, err := m.verifiedArtifact(r.dirs[id]); err != nil {
+			return err
+		}
 	}
+	state := storage.ModuleStateRow{ID: id, Version: m.Version, Enabled: on, SHA256: m.SHA256}
+	if r.opts.Store != nil {
+		if err := r.opts.Store.UpsertModuleState(state); err != nil {
+			return err
+		}
+	}
+	r.persisted[[2]string{id, m.Version}] = state
 	r.enabled[id] = on
-	r.persist(id)
-	r.mu.Unlock()
 	return nil
 }
 
@@ -325,8 +305,12 @@ func (r *Registry) ToolSpecs() []providers.ToolSpec {
 		}
 		m := r.manifest[id]
 		for _, f := range m.Functions {
+			name := ToolNameFor(id, f.Name)
+			if r.toolIndex[name][0] != id {
+				continue
+			}
 			out = append(out, providers.ToolSpec{
-				Name:        ToolNameFor(id, f.Name),
+				Name:        name,
 				Description: fmt.Sprintf("[%s] %s", m.ID, f.Description),
 				Parameters:  f.Parameters,
 			})
@@ -339,7 +323,7 @@ func (r *Registry) ToolSpecs() []providers.ToolSpec {
 func (r *Registry) Stats() (loaded, active int, invocations uint64) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	return len(r.manifest), r.activeCalls, r.invokeCount
+	return len(r.native) + r.host.loaded(), r.activeCalls, r.invokeCount
 }
 
 // Execute runs one module function with integrity, enablement, input
@@ -378,42 +362,56 @@ func (r *Registry) Execute(ctx context.Context, moduleID, fn string, input []byt
 	}()
 
 	// Function must be declared.
-	declared := false
-	for _, f := range m.Functions {
-		if f.Name == fn {
-			declared = true
+	var function *Function
+	for i := range m.Functions {
+		if m.Functions[i].Name == fn {
+			function = &m.Functions[i]
 			break
 		}
 	}
-	if !declared {
+	if function == nil {
 		return Result{}, fmt.Errorf("modules: %s does not declare function %q", moduleID, fn)
 	}
 
+	if len(input) > 1<<20 {
+		return Result{}, fmt.Errorf("modules: input exceeds 1 MiB")
+	}
 	// Input validation: must be a JSON object (schemas are object-based).
 	trimmed := strings.TrimSpace(string(input))
 	if trimmed == "" {
 		trimmed = "{}"
 	}
-	if !json.Valid([]byte(trimmed)) || !strings.HasPrefix(trimmed, "{") {
-		return Result{}, fmt.Errorf("modules: input for %s.%s must be a JSON object", moduleID, fn)
+	args := []byte(trimmed)
+	if err := function.input.validate(args); err != nil {
+		return Result{}, fmt.Errorf("modules: input for %s.%s: %w", moduleID, fn, err)
 	}
 
 	// Wall-clock budget: manifest overrides config default.
-	wall := time.Duration(m.Limits.WallMS) * time.Millisecond
-	if wall <= 0 {
-		wall = time.Duration(r.opts.DefaultWallMS) * time.Millisecond
+	wall := time.Duration(r.opts.DefaultWallMS) * time.Millisecond
+	if m.Limits.WallMS > 0 {
+		wall = min(wall, time.Duration(m.Limits.WallMS)*time.Millisecond)
 	}
 	ictx, cancel := context.WithTimeout(ctx, wall)
 	defer cancel()
 
 	start := time.Now()
 	if isNative {
-		out, err := impl(ictx, []byte(trimmed))
+		out, err := impl(ictx, args)
 		if err != nil {
 			return Result{}, fmt.Errorf("modules: %s.%s: %w", moduleID, fn, err)
 		}
-		if !json.Valid(out) {
-			return Result{}, fmt.Errorf("modules: %s.%s returned invalid JSON", moduleID, fn)
+		capBytes := m.Limits.MaxOutputBytes
+		if capBytes == 0 {
+			capBytes = 1 << 20
+		}
+		if ctx.Err() != nil {
+			return Result{}, ctx.Err()
+		}
+		if int64(len(out)) > capBytes {
+			return Result{}, fmt.Errorf("modules: output exceeds byte limit")
+		}
+		if err := function.output.validate(out); err != nil {
+			return Result{}, fmt.Errorf("modules: invalid output from %s.%s: %w", moduleID, fn, err)
 		}
 		return Result{Output: out, Duration: time.Since(start), Kind: "native"}, nil
 	}
@@ -422,13 +420,12 @@ func (r *Registry) Execute(ctx context.Context, moduleID, fn string, input []byt
 	if dir == "" {
 		return Result{}, fmt.Errorf("modules: %s has no artifact directory", moduleID)
 	}
-	limits := m.Limits
-	if limits.WallMS <= 0 {
-		limits.WallMS = wall.Milliseconds()
-	}
-	out, err := r.host.invokeWasm(ictx, filepath.Join(dir, m.Entry), limits, []byte(trimmed))
+	out, err := r.host.invokeWasm(ictx, dir, m, args)
 	if err != nil {
 		return Result{}, err
+	}
+	if err := function.output.validate(out); err != nil {
+		return Result{}, fmt.Errorf("modules: invalid output from %s.%s: %w", moduleID, fn, err)
 	}
 	return Result{Output: out, Duration: time.Since(start), Kind: "wasm"}, nil
 }

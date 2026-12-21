@@ -3,256 +3,188 @@ package modules
 import (
 	"bytes"
 	"context"
+	"encoding/json"
+	"errors"
 	"fmt"
-	"os"
+	"strings"
 	"sync"
 	"time"
 
 	"github.com/tetratelabs/wazero"
-	"github.com/tetratelabs/wazero/api"
 	"github.com/tetratelabs/wazero/imports/wasi_snapshot_preview1"
 	"github.com/tetratelabs/wazero/sys"
 )
 
-// wasmHost owns wazero runtimes. Memory limits in wazero v1 are runtime-
-// wide (WithMemoryLimitPages), so the host keeps one runtime per distinct
-// memory-limit tier — modules with different manifest limits get true
-// per-module caps; tiers share nothing but are few in practice.
-//
-// Sandbox: no filesystem preopens, no network, no env, stdout/stderr
-// captured in-memory with a byte cap, wall time bounded by the invocation
-// context (WithCloseOnContextDone).
-type wasmHost struct {
-	mu    sync.Mutex
-	tiers map[uint32]*runtimeTier
-	// reuse controls instance caching (benchmarked; default off).
-	reuse     bool
-	ttl       time.Duration
-	instances map[string]*pooledInstance
-	// stats for the resource dashboard.
-	liveInstances int
+const (
+	wasmCacheSize = 4
+	wasmIdleTTL   = time.Minute
+)
+
+type wasmKey struct {
+	id, hash string
+	pages    uint32
 }
 
-type runtimeTier struct {
+type cachedModule struct {
 	rt       wazero.Runtime
-	compiled map[string]wazero.CompiledModule // key: artifact path
+	compiled wazero.CompiledModule
+	inUse    int
+	idle     *time.Timer
 }
 
-type pooledInstance struct {
-	mod      api.Module
-	lastUsed time.Time
+// wasmHost caches compiled code, with fresh guest memory and stdio per call.
+type wasmHost struct {
+	mu      sync.Mutex
+	modules map[wasmKey]*cachedModule
+	closed  bool
 }
 
-// defaultMemoryPages bounds modules that declare no memory limit:
-// 64 MiB (1024 pages of 64 KiB).
-const defaultMemoryPages uint32 = 1024
-
-func newWASMHost(reuse bool, ttl time.Duration) *wasmHost {
-	return &wasmHost{
-		tiers:     map[uint32]*runtimeTier{},
-		instances: map[string]*pooledInstance{},
-		reuse:     reuse,
-		ttl:       ttl,
-	}
+func newWASMHost() *wasmHost {
+	return &wasmHost{modules: make(map[wasmKey]*cachedModule)}
 }
 
-func pagesFor(limits ModuleLimits) uint32 {
-	if limits.MemoryBytes <= 0 {
-		return defaultMemoryPages
-	}
-	p := uint32((limits.MemoryBytes + 65535) / 65536)
-	if p < 2 {
-		p = 2
-	}
-	return p
-}
-
-// tier lazily creates (and initialises WASI on) the runtime for a memory
-// limit tier.
-func (h *wasmHost) tier(ctx context.Context, pages uint32) (*runtimeTier, error) {
+func (h *wasmHost) acquire(ctx context.Context, dir string, m Manifest, key wasmKey) (*cachedModule, error) {
 	h.mu.Lock()
-	if t, ok := h.tiers[pages]; ok {
-		h.mu.Unlock()
-		return t, nil
+	defer h.mu.Unlock()
+	if err := ctx.Err(); err != nil {
+		return nil, err
 	}
-	h.mu.Unlock()
+	if h.closed {
+		return nil, errors.New("modules: WASM host closed")
+	}
+	if entry := h.modules[key]; entry != nil {
+		if entry.idle != nil {
+			entry.idle.Stop()
+			entry.idle = nil
+		}
+		entry.inUse++
+		return entry, nil
+	}
+	if len(h.modules) >= wasmCacheSize {
+		for oldKey, entry := range h.modules {
+			if entry.inUse == 0 {
+				entry.idle.Stop()
+				delete(h.modules, oldKey)
+				_ = entry.rt.Close(ctx)
+				break
+			}
+		}
+		if len(h.modules) >= wasmCacheSize {
+			return nil, errors.New("modules: WASM capacity reached")
+		}
+	}
 
-	cfg := wazero.NewRuntimeConfig().
-		WithCloseOnContextDone(true).
-		WithMemoryLimitPages(pages)
-	rt := wazero.NewRuntimeWithConfig(ctx, cfg)
+	data, err := m.verifiedArtifact(dir)
+	if err != nil {
+		return nil, err
+	}
+	rt := wazero.NewRuntimeWithConfig(ctx, wazero.NewRuntimeConfig().
+		WithMemoryLimitPages(key.pages).WithCloseOnContextDone(true))
 	if _, err := wasi_snapshot_preview1.Instantiate(ctx, rt); err != nil {
 		_ = rt.Close(ctx)
-		return nil, fmt.Errorf("modules: wasi init: %w", err)
+		return nil, fmt.Errorf("modules: WASI init: %w", err)
 	}
-	t := &runtimeTier{rt: rt, compiled: map[string]wazero.CompiledModule{}}
-
-	h.mu.Lock()
-	if existing, ok := h.tiers[pages]; ok {
-		h.mu.Unlock()
+	compiled, err := rt.CompileModule(ctx, data)
+	if err != nil {
 		_ = rt.Close(ctx)
-		return existing, nil
+		return nil, fmt.Errorf("modules: compile %s: %w", m.ID, err)
 	}
-	h.tiers[pages] = t
-	h.mu.Unlock()
-	return t, nil
+	entry := &cachedModule{rt: rt, compiled: compiled, inUse: 1}
+	h.modules[key] = entry
+	return entry, nil
 }
 
-// compile is handled inline in invokeWasm: a fast-path read of the
-// per-tier cache, then CompileModule (O(file) once per tier).
+func (h *wasmHost) release(key wasmKey, entry *cachedModule) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	entry.inUse--
+	if h.closed || entry.inUse != 0 {
+		return
+	}
+	var timer *time.Timer
+	timer = time.AfterFunc(wasmIdleTTL, func() {
+		h.mu.Lock()
+		defer h.mu.Unlock()
+		if h.modules[key] == entry && entry.inUse == 0 && entry.idle == timer {
+			delete(h.modules, key)
+			_ = entry.rt.Close(context.Background())
+		}
+	})
+	entry.idle = timer
+}
 
-// capWriter drops bytes beyond the cap instead of buffering unbounded
-// output (resource-exhaustion protection, §11).
+// capWriter retains only the configured number of bytes.
 type capWriter struct {
-	mu  sync.Mutex
-	buf bytes.Buffer
-	max int64
-	n   int64
+	buf       bytes.Buffer
+	max       int
+	truncated bool
 }
 
 func (w *capWriter) Write(p []byte) (int, error) {
-	w.mu.Lock()
-	defer w.mu.Unlock()
-	w.n += int64(len(p))
-	if w.max <= 0 {
-		return w.buf.Write(p)
-	}
-	room := w.max - int64(w.buf.Len())
-	if room <= 0 {
-		return len(p), nil // discard silently beyond cap
-	}
-	if int64(len(p)) > room {
-		_, _ = w.buf.Write(p[:room])
-		return len(p), nil
-	}
-	return w.buf.Write(p)
+	n := min(len(p), w.max-w.buf.Len())
+	_, _ = w.buf.Write(p[:n])
+	w.truncated = w.truncated || n < len(p)
+	return len(p), nil
 }
 
-func (w *capWriter) String() string {
-	w.mu.Lock()
-	defer w.mu.Unlock()
-	return w.buf.String()
-}
-
-func (w *capWriter) Total() int64 {
-	w.mu.Lock()
-	defer w.mu.Unlock()
-	return w.n
-}
-
-// invokeWasm runs one JSON-in/JSON-out call. ctx must carry the
-// wall-clock deadline.
-func (h *wasmHost) invokeWasm(ctx context.Context, path string, limits ModuleLimits, input []byte) ([]byte, error) {
-	pages := pagesFor(limits)
-	tier, err := h.tier(ctx, pages)
+func (h *wasmHost) invokeWasm(ctx context.Context, dir string, m Manifest, input []byte) ([]byte, error) {
+	pages := uint32(m.Limits.MemoryBytes / 65536)
+	if m.Limits.MemoryBytes == 0 {
+		pages = 1024
+	}
+	if pages == 0 {
+		return nil, errors.New("modules: WASM memory budget is smaller than one page")
+	}
+	key := wasmKey{id: m.ID, hash: strings.ToLower(m.SHA256), pages: pages}
+	entry, err := h.acquire(ctx, dir, m, key)
 	if err != nil {
 		return nil, err
 	}
+	defer h.release(key, entry)
 
-	// Compile cache (per tier).
-	compiled, err := func() (wazero.CompiledModule, error) {
-		// fast path
-		h.mu.Lock()
-		if c, ok := tier.compiled[path]; ok {
-			h.mu.Unlock()
-			return c, nil
-		}
-		h.mu.Unlock()
-
-		wasm, err := os.ReadFile(path)
-		if err != nil {
-			return nil, fmt.Errorf("modules: read wasm %s: %w", path, err)
-		}
-		c, err := tier.rt.CompileModule(ctx, wasm)
-		if err != nil {
-			return nil, fmt.Errorf("modules: compile %s: %w", path, err)
-		}
-		h.mu.Lock()
-		if existing, ok := tier.compiled[path]; ok {
-			h.mu.Unlock()
-			_ = c.Close(ctx)
-			return existing, nil
-		}
-		tier.compiled[path] = c
-		h.mu.Unlock()
-		return c, nil
-	}()
+	maxBytes := int(m.Limits.MaxOutputBytes)
+	if maxBytes == 0 {
+		maxBytes = 1 << 20
+	}
+	out, stderr := &capWriter{max: maxBytes}, &capWriter{max: 4096}
+	cfg := wazero.NewModuleConfig().WithName("").
+		WithStdin(bytes.NewReader(input)).WithStdout(out).WithStderr(stderr).
+		WithArgs("agentgo-module")
+	mod, err := entry.rt.InstantiateModule(ctx, entry.compiled, cfg)
 	if err != nil {
-		return nil, err
-	}
-
-	outMax := limits.MaxOutputBytes
-	if outMax <= 0 {
-		outMax = 1 << 20 // 1 MiB default output cap
-	}
-	out := &capWriter{max: outMax}
-	errOut := &capWriter{max: 64 << 10}
-
-	mcfg := wazero.NewModuleConfig().
-		WithStdout(out).
-		WithStderr(errOut).
-		WithStdin(bytes.NewReader(input)).
-		WithSysWalltime().
-		WithArgs("agentgo-module").
-		WithStartFunctions("_start")
-
-	mod, err := tier.rt.InstantiateModule(ctx, compiled, mcfg)
-	if err != nil {
-		// proc_exit(0) surfaces as *sys.ExitError with code 0: success.
-		if ex, ok := err.(*sys.ExitError); ok && ex.ExitCode() == 0 {
-			return finishInvoke(out, errOut)
+		var exit *sys.ExitError
+		if !errors.As(err, &exit) || exit.ExitCode() != 0 {
+			return nil, fmt.Errorf("modules: WASI invocation: %w (%s)", err, stderr.buf.String())
 		}
-		return nil, fmt.Errorf("modules: instantiate: %w%s", err, stderrNote(errOut))
 	}
-	// For WASI command modules _start already ran to completion during
-	// instantiation; Close releases the instance's resources.
-	_ = mod.Close(ctx)
-
-	h.mu.Lock()
-	if h.liveInstances > 0 {
-		h.liveInstances--
+	if mod != nil {
+		_ = mod.Close(ctx)
 	}
-	h.mu.Unlock()
-
-	return finishInvoke(out, errOut)
+	if out.truncated || !json.Valid(out.buf.Bytes()) {
+		return nil, errors.New("modules: WASI output exceeds its byte limit or is invalid JSON")
+	}
+	return out.buf.Bytes(), nil
 }
 
-func finishInvoke(out, errOut *capWriter) ([]byte, error) {
-	if out.Total() == 0 {
-		if errOut.Total() > 0 {
-			return nil, fmt.Errorf("modules: module produced no output: %s", errOut.String())
-		}
-		return nil, fmt.Errorf("modules: module produced no output")
-	}
-	return []byte(out.String()), nil
-}
-
-func stderrNote(errOut *capWriter) string {
-	if errOut.Total() == 0 {
-		return ""
-	}
-	return " (stderr: " + errOut.String() + ")"
-}
-
-// stats returns live pooled-instance count.
-func (h *wasmHost) stats() (instances int) {
+func (h *wasmHost) loaded() int {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	return h.liveInstances
+	return len(h.modules)
 }
 
-// close tears down all runtimes (tests, shutdown).
 func (h *wasmHost) close(ctx context.Context) error {
 	h.mu.Lock()
 	defer h.mu.Unlock()
+	h.closed = true
 	var firstErr error
-	for pages, t := range h.tiers {
-		if err := t.rt.Close(ctx); err != nil && firstErr == nil {
+	for key, entry := range h.modules {
+		if entry.idle != nil {
+			entry.idle.Stop()
+		}
+		if err := entry.rt.Close(ctx); err != nil && firstErr == nil {
 			firstErr = err
 		}
-		delete(h.tiers, pages)
+		delete(h.modules, key)
 	}
-	h.instances = map[string]*pooledInstance{}
-	h.liveInstances = 0
 	return firstErr
 }

@@ -1,41 +1,25 @@
 # Roadmap
 
-## Phase 1 — Research ✅
-Competitor analysis, decisions D1–D12, benchmarking methodology
-(`docs/phase1-research.md`).
+1. **Research.** Compare the reference architectures and run the same mock
+   against their CLI entry points. See [research](docs/phase1-research.md)
+   and [benchmark methodology](docs/benchmarks/plan.md).
+2. **Core.** Shared streaming, cancellation, provider selection, session
+   persistence, accounting and rate limits power all operating modes.
+3. **Memory and modules.** Indexed SQLite recall, transactional import,
+   episode retention, native utilities and a TinyGo WASI command are
+   supported. Optional embeddings and a larger utility catalog are open.
+4. **Interfaces.** Headless and Bubble Tea use the standard CLI. Gio builds
+   separately. OS-native end-to-end desktop tests and Windows/macOS resource
+   measurements are open.
+5. **Optimization.** The target Ryzen Linux run measures fresh processes,
+   idle modes, SQLite operations and cold/warm WASI. Longer-session
+   compaction quality, approval/tool-loop parity across reference projects,
+   and sustained-load memory recovery need follow-up measurements.
+6. **Release.** Checksummed CLI binaries are built for Linux, Windows and
+   macOS in two architectures. Linux and Windows desktop packages are
+   available in this build. Signed releases, desktop installers and native
+   macOS desktop verification are open.
 
-## Phase 2 — Core ✅
-Engine, providers, storage, memory, context, modules, security,
-resources, scheduler, composition root.
-
-## Phase 3 — Interfaces ✅
-Headless, TUI, Gio GUI (build-tagged), CLI surface, WASI demo module.
-
-## Phase 4 — Hardening ✅ (initial)
-Tests (unit/integration/fuzz), race, gofmt/vet, idle-resource
-measurements meeting all targets, benchmark harness, docs set, CI.
-
-## Phase 5 — Benchmarking & comparison (in progress)
-- [x] OpenClaw 2026.12.16: W1/W2/W3 measured against the shared mock
-      (`docs/benchmarks/results/comparison-20261221.md`).
-- [ ] Hermes Agent: blocked on Python ≥ 3.13 in this environment
-      (install attempt + exact blockers recorded in the results file).
-- [ ] W4–W6 for OpenClaw where workloads are equivalent (tool-loop
-      harness through its approval model; skip non-equivalents).
-- [ ] Profile Agent-Go hot paths from comparison runs (candidates:
-      assembly allocations, wasm instantiation warm pool).
-- [ ] Re-run comparison on a host with Python 3.13+ and publish the
-      three-way table.
-
-## Phase 6 — Release
-- [ ] TinyGo-built wasm demo (smaller artifact) when toolchain available
-- [ ] Auto-compaction as a scheduled task (currently opportunistic)
-- [ ] Semantic memory option behind `memory.semantic_enabled` (embeddings
-      provider hook already reserved)
-- [ ] Signed releases (goreleaser), versioned module marketplace format
-- [ ] Security review checklist + CONTRIBUTING/CODE_OF_CONDUCT
-- [ ] Benchmark dashboard generator (renders results/*.md → HTML)
-
-## Continuous
-- Every phase ends with: green `go test ./...`, `go vet`, `gofmt`,
-  updated CHANGELOG, measured (never invented) benchmark results.
+See the [current limitations](docs/architecture.md#current-limits) and
+[security model](docs/security.md) before deploying a shared or unattended
+installation.

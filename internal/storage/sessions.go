@@ -283,3 +283,13 @@ func (s *Store) SearchMessages(pattern string, limit int) ([]Message, error) {
 	}
 	return out, rows.Err()
 }
+
+// UnsummarizedBytes estimates new history size without materializing message bodies.
+func (s *Store) UnsummarizedBytes(sessionID string) (int64, error) {
+	var size int64
+	err := s.db.QueryRow(`SELECT COALESCE(SUM(length(CAST(content AS BLOB))),0)
+		FROM messages WHERE session_id=? AND seq > COALESCE(
+			(SELECT MAX(seq) FROM messages WHERE session_id=? AND is_summary=1), 0)`,
+		sessionID, sessionID).Scan(&size)
+	return size, err
+}

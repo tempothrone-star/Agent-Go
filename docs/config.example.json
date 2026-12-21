@@ -1,0 +1,40 @@
+{
+  "provider": "ollama",
+  "model": "your-installed-model",
+  "providers": {
+    "ollama": {
+      "kind": "openai",
+      "base_url": "http://127.0.0.1:11434/v1",
+      "stream_usage": false
+    }
+  },
+  "context": {
+    "budget_tokens": 8192,
+    "summary_trigger_ratio": 0.75,
+    "recall_limit": 8,
+    "enable_prompt_caching": true
+  },
+  "limits": {
+    "max_turn_seconds": 120,
+    "max_iterations": 8,
+    "max_output_tokens": 4096,
+    "max_retries": 4,
+    "api_tokens_per_minute": 60000,
+    "max_module_ms": 5000
+  },
+  "memory": {
+    "enabled": true,
+    "working_cache_bytes": 4194304,
+    "retention_days": 0
+  },
+  "security": {
+    "approval_mode": "prompt",
+    "audit_enabled": true,
+    "deny": ["exec", "fs.write", "net.fetch"]
+  },
+  "monitor": {
+    "active_interval_ms": 2000,
+    "idle_interval_ms": 10000
+  },
+  "theme": "dark"
+}

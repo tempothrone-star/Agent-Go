@@ -5,10 +5,6 @@
 // headless modes (§3): conversation workspace, history, model selection,
 // module management, task status, resource dashboard, settings,
 // permission management, audit log, light/dark themes.
-//
-// Verification status: this package is compile-verified and unit-tested
-// headlessly; interactive rendering requires a display server (documented
-// in docs/benchmarks).
 package gui
 
 import (
@@ -90,10 +86,13 @@ type ui struct {
 	auditList widget.List
 	auditRows []storage.AuditRecord
 	// settings
-	modelEditor widget.Editor
-	modelSave   widget.Clickable
-	themeToggle widget.Clickable
-	themeName   string
+	modelEditor     widget.Editor
+	modelSave       widget.Clickable
+	themeToggle     widget.Clickable
+	themeName       string
+	provider, model string
+	sessionBtns     map[string]*widget.Clickable
+	window          *app.Window
 
 	// permission management modal
 	pending *ask
@@ -111,13 +110,17 @@ type ui struct {
 // Run starts the desktop application (requires a display server).
 func Run(a *appcore.App) error {
 	u := &ui{
-		app:        a,
-		th:         material.NewTheme(),
-		evs:        make(chan events.Event, 512),
-		asks:       make(chan ask, 4),
-		done:       make(chan core.TurnResult, 1),
-		modToggles: map[string]*widget.Bool{},
-		themeName:  a.Cfg.Theme,
+		app:         a,
+		th:          material.NewTheme(),
+		evs:         make(chan events.Event, 512),
+		asks:        make(chan ask, 4),
+		done:        make(chan core.TurnResult, 1),
+		modToggles:  map[string]*widget.Bool{},
+		themeName:   a.Cfg.Theme,
+		provider:    a.Cfg.Provider,
+		model:       a.Cfg.Model,
+		sessionBtns: make(map[string]*widget.Clickable),
+		window:      new(app.Window),
 	}
 	u.th.Shaper = text.NewShaper(text.WithCollection(gofont.Collection()))
 	u.applyTheme()
@@ -127,7 +130,8 @@ func Run(a *appcore.App) error {
 	u.editor.Submit = true
 	u.modelEditor.SingleLine = true
 	u.modelEditor.Submit = true
-	u.modelEditor.SetText(a.Cfg.Model)
+	u.modelEditor.SetText(u.providerLabel())
+	u.window.Option(app.Title("Agent-Go"), app.Size(unit.Dp(1120), unit.Dp(760)))
 
 	// Bus pump: wake the window whenever the core publishes.
 	sub, cancelSub := a.Bus.Subscribe("gui", 512)
@@ -135,6 +139,7 @@ func Run(a *appcore.App) error {
 		for ev := range sub {
 			select {
 			case u.evs <- ev:
+				u.window.Invalidate()
 			default:
 			}
 		}
@@ -144,6 +149,7 @@ func Run(a *appcore.App) error {
 		reply := make(chan security.Decision, 1)
 		select {
 		case u.asks <- ask{action: act, reply: reply}:
+			u.window.Invalidate()
 		case <-ctx.Done():
 			return security.Decision{Allowed: false, Reason: "cancelled", By: "approver"}
 		}
@@ -156,11 +162,8 @@ func Run(a *appcore.App) error {
 	}))
 	defer cancelSub()
 
-	w := new(app.Window)
-	w.Option(app.Title("Agent-Go"), app.Size(unit.Dp(1120), unit.Dp(760)))
-
 	loopDone := make(chan error, 1)
-	go func() { loopDone <- u.run(w) }()
+	go func() { loopDone <- u.run(u.window) }()
 
 	// app.Main blocks until the window closes (platform main thread).
 	app.Main()
@@ -169,15 +172,7 @@ func Run(a *appcore.App) error {
 
 // run is the window event loop (must run off the main thread).
 func (u *ui) run(w *app.Window) error {
-	// Idle ticker keeps the resource dashboard fresh without polling the
-	// OS: monitor samples are O(1) reads of the last sample.
-	ticker := time.NewTicker(2 * time.Second)
-	defer ticker.Stop()
-	go func() {
-		for range ticker.C {
-			w.Invalidate()
-		}
-	}()
+	defer u.app.Engine.InterruptAll()
 
 	for {
 		e := w.Event()
@@ -206,6 +201,27 @@ func (u *ui) frame(e app.FrameEvent) {
 		default:
 		}
 		break
+	}
+	select {
+	case res := <-u.done:
+		u.running = false
+		u.pending = nil
+		u.streamText = ""
+		if res.SessionID != "" {
+			u.sessionID = res.SessionID
+		}
+		if res.Output != "" {
+			u.appendLine("agent: " + res.Output)
+		}
+		switch {
+		case res.Err != nil:
+			u.errLine = res.Err.Error()
+		case res.Cancelled:
+			u.status = "Interrupted"
+		default:
+			u.status = fmt.Sprintf("%d input / %d output tokens", res.PromptTokens, res.CompletionTokens)
+		}
+	default:
 	}
 	// Drain approval requests (one modal at a time).
 	if u.pending == nil {
@@ -393,11 +409,9 @@ func (u *ui) sessionsPane(gtx layout.Context) layout.Dimensions {
 				layout.Flexed(1, func(gtx layout.Context) layout.Dimensions {
 					return layout.E.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
 						if material.Button(u.th, &u.newBtn, "New").Layout(gtx); u.newBtn.Clicked(gtx) {
-							u.lines = nil
-							u.streamText = ""
-							u.app.Engine.InterruptAll()
-							u.status = "new session"
-							u.pane = paneChat
+							if !u.running {
+								u.startSession()
+							}
 						}
 						return layout.Dimensions{}
 					})
@@ -416,8 +430,18 @@ func (u *ui) sessionsPane(gtx layout.Context) layout.Dimensions {
 				}
 				label := fmt.Sprintf("%s   %s   %s", s.ID[:min(8, len(s.ID))], title,
 					time.UnixMilli(s.UpdatedAt).Format("2006-01-02 15:04"))
-				return layout.Inset{Top: 3, Bottom: 3, Left: 12, Right: 12}.Layout(gtx,
-					material.Body1(u.th, label).Layout)
+				btn := u.sessionBtns[s.ID]
+				if btn == nil {
+					btn = new(widget.Clickable)
+					u.sessionBtns[s.ID] = btn
+				}
+				if btn.Clicked(gtx) && !u.running {
+					u.openSession(s)
+				}
+				return material.ButtonLayout(u.th, btn).Layout(gtx, func(gtx layout.Context) layout.Dimensions {
+					return layout.Inset{Top: 5, Bottom: 5, Left: 12, Right: 12}.Layout(gtx,
+						material.Body1(u.th, label).Layout)
+				})
 			})
 		}),
 	)
@@ -446,6 +470,7 @@ func (u *ui) modulesPane(gtx layout.Context) layout.Dimensions {
 			sw = &widget.Bool{}
 			u.modToggles[m.ID] = sw
 		}
+		sw.Value = m.Enabled
 		state := "off"
 		if sw.Value {
 			state = "on"
@@ -457,7 +482,16 @@ func (u *ui) modulesPane(gtx layout.Context) layout.Dimensions {
 		return layout.Inset{Top: 4, Bottom: 4, Left: 12, Right: 12}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
 			return layout.Flex{Axis: layout.Horizontal}.Layout(gtx,
 				layout.Flexed(1, material.Body1(u.th, desc).Layout),
-				layout.Rigid(material.Switch(u.th, sw, "").Layout),
+				layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+					dims := material.Switch(u.th, sw, m.ID).Layout(gtx)
+					if sw.Value != m.Enabled {
+						if err := u.app.Modules.SetEnabled(m.ID, sw.Value); err != nil {
+							u.errLine = err.Error()
+							sw.Value = m.Enabled
+						}
+					}
+					return dims
+				}),
 			)
 		})
 	})
@@ -529,11 +563,11 @@ func (u *ui) settingsPane(gtx layout.Context) layout.Dimensions {
 						val := strings.TrimSpace(u.modelEditor.Text())
 						if val != "" {
 							if i := strings.IndexByte(val, ':'); i > 0 {
-								u.app.Cfg.Provider, u.app.Cfg.Model = val[:i], val[i+1:]
+								u.provider, u.model = val[:i], val[i+1:]
 							} else {
-								u.app.Cfg.Model = val
+								u.model = val
 							}
-							_ = u.app.Cfg.Save(u.app.Home)
+							u.savePreferences()
 							u.status = "model → " + val
 						}
 					}
@@ -645,18 +679,19 @@ func (u *ui) submit() {
 		u.command(text)
 		return
 	}
-	u.lines = append(u.lines, "you: "+text)
+	u.appendLine("you: " + text)
 	u.streamText = ""
 	u.running = true
 	u.status = "streaming…"
 	u.errLine = ""
-	input, session := text, u.sessionID
+	input, session, provider, model := text, u.sessionID, u.provider, u.model
 	go func() {
 		res := u.app.Engine.RunTurn(context.Background(), core.TurnRequest{
-			SessionID: session, Input: input,
+			SessionID: session, Input: input, Provider: provider, Model: model,
 		})
 		select {
 		case u.done <- res:
+			u.window.Invalidate()
 		default:
 		}
 	}()
@@ -670,9 +705,7 @@ func (u *ui) stop() {
 func (u *ui) command(text string) {
 	switch strings.Fields(text)[0] {
 	case "/new":
-		u.lines = nil
-		u.streamText = ""
-		u.status = "new session"
+		u.startSession()
 	case "/theme":
 		u.toggleTheme()
 	case "/sessions":
@@ -695,50 +728,53 @@ func (u *ui) command(text string) {
 	}
 }
 
+func (u *ui) appendLine(line string) {
+	if len(u.lines) >= 400 {
+		copy(u.lines, u.lines[1:])
+		u.lines = u.lines[:399]
+	}
+	u.lines = append(u.lines, line)
+}
+
+func (u *ui) startSession() {
+	u.sessionID = ""
+	u.lines = nil
+	u.streamText = ""
+	u.errLine = ""
+	u.status = "New session"
+	u.pane = paneChat
+}
+
+func (u *ui) openSession(session storage.Session) {
+	messages, err := u.app.Store.Messages(session.ID, 100, -1, true)
+	if err != nil {
+		u.errLine = err.Error()
+		return
+	}
+	u.startSession()
+	u.sessionID = session.ID
+	u.provider, u.model = session.Provider, session.Model
+	u.modelEditor.SetText(u.providerLabel())
+	u.status = session.Title
+	for _, message := range messages {
+		if message.Role == "user" || (message.Role == "assistant" && message.ToolCallID == "") {
+			u.appendLine(message.Role + ": " + message.Content)
+		}
+	}
+}
+
 func (u *ui) onEvent(ev events.Event) {
-	switch ev.Kind {
-	case events.KindTurnStarted:
-		d := ev.Data.(events.TurnStarted)
-		u.lines = append(u.lines, "you: "+d.Input)
-		u.streamText = ""
-		u.running = true
-		u.sessionID = d.SessionID
-		u.status = "streaming…"
-	case events.KindTextDelta:
+	if u.running && ev.Kind == events.KindTextDelta {
 		d := ev.Data.(events.TextDelta)
 		u.streamText += d.Text
-	case events.KindTurnFinished:
-		if u.streamText != "" {
-			u.lines = append(u.lines, "agent: "+u.streamText)
-			u.streamText = ""
-		}
-		d := ev.Data.(events.TurnFinished)
-		u.running = false
-		u.status = fmt.Sprintf("done: %d in / %d out tokens · %s",
-			d.PromptTokens, d.CompletionTokens, d.Duration.Round(time.Millisecond))
-	case events.KindTurnFailed:
-		if u.streamText != "" {
-			u.lines = append(u.lines, "agent: "+u.streamText)
-			u.streamText = ""
-		}
-		d := ev.Data.(events.ErrorData)
-		u.running = false
-		u.errLine = "error: " + d.Message
-	case events.KindTurnCancelled:
-		if u.streamText != "" {
-			u.lines = append(u.lines, "agent: "+u.streamText)
-			u.streamText = ""
-		}
-		u.running = false
-		u.status = "interrupted"
-	case events.KindModuleStarted:
-		d := ev.Data.(events.ToolCallData)
-		u.lines = append(u.lines, fmt.Sprintf("⚙ %s.%s…", d.Module, d.Function))
-	case events.KindModuleFinished:
-		d := ev.Data.(events.ToolCallData)
-		if d.Err != "" {
-			u.lines = append(u.lines, fmt.Sprintf("⚙ %s.%s error: %s", d.Module, d.Function, d.Err))
-		}
+	}
+}
+
+func (u *ui) savePreferences() {
+	cfg := *u.app.Cfg
+	cfg.Provider, cfg.Model, cfg.Theme = u.provider, u.model, u.themeName
+	if err := cfg.Save(u.app.Home); err != nil {
+		u.errLine = err.Error()
 	}
 }
 
@@ -748,8 +784,7 @@ func (u *ui) toggleTheme() {
 	} else {
 		u.themeName = "dark"
 	}
-	u.app.Cfg.Theme = u.themeName
-	_ = u.app.Cfg.Save(u.app.Home)
+	u.savePreferences()
 	u.applyTheme()
 }
 
@@ -772,7 +807,7 @@ func (u *ui) applyTheme() {
 }
 
 func (u *ui) providerLabel() string {
-	return u.app.Cfg.Provider + ":" + u.app.Cfg.Model
+	return u.provider + ":" + u.model
 }
 
 // rigidInset wraps an inset-laid-out widget as a FlexChild.

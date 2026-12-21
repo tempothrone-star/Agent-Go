@@ -7,20 +7,18 @@
 //     indexed, bounded (LIMIT) and streamed per page (D7/§7).
 //   - Original messages are immutable; generated summaries are separate
 //     rows flagged is_summary with lineage (§8).
-//   - FTS5 is used when compiled in (build tag sqlite_fts5); otherwise a
-//     LIKE fallback keeps search functional (degraded, documented).
+//   - FTS5 indexes long-term memory in both supported SQLite builds.
 package storage
 
 import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"net/url"
 	"os"
 	"path/filepath"
 	"sync"
 	"time"
-
-	_ "github.com/mattn/go-sqlite3"
 )
 
 // Store wraps the SQLite database.
@@ -43,7 +41,16 @@ func Open(path string) (*Store, error) {
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		return nil, fmt.Errorf("storage: mkdir: %w", err)
 	}
-	db, err := sql.Open("sqlite3", path+"?_journal_mode=WAL&_synchronous=NORMAL&_busy_timeout=5000&_foreign_keys=on")
+	absolute, err := filepath.Abs(path)
+	if err != nil {
+		return nil, err
+	}
+	uriPath := filepath.ToSlash(absolute)
+	if volume := filepath.VolumeName(absolute); volume != "" {
+		uriPath = "/" + uriPath
+	}
+	uri := url.URL{Scheme: "file", Path: uriPath, RawQuery: sqliteOptions}
+	db, err := sql.Open(sqliteDriver, uri.String())
 	if err != nil {
 		return nil, fmt.Errorf("storage: open: %w", err)
 	}
@@ -58,12 +65,11 @@ func Open(path string) (*Store, error) {
 		db.Close()
 		return nil, err
 	}
-	// Detect FTS5 support cheaply: creating the virtual table either works
-	// or fails once; failure switches search to the LIKE fallback.
-	if _, err := db.Exec(`CREATE VIRTUAL TABLE IF NOT EXISTS memory_fts USING fts5(content, content='memory', content_rowid='id')`); err == nil {
-		s.hasFTS = true
-		_ = s.ensureFTSTriggers()
+	if err := s.migrateFTS(); err != nil {
+		db.Close()
+		return nil, fmt.Errorf("storage: migrate FTS5: %w", err)
 	}
+	s.hasFTS = true
 	return s, nil
 }
 
@@ -128,7 +134,8 @@ func (s *Store) migrate() error {
 			created_at  INTEGER NOT NULL,
 			UNIQUE(session_id, seq)
 		)`,
-		`CREATE INDEX IF NOT EXISTS idx_messages_session_seq ON messages(session_id, seq)`,
+		`CREATE INDEX IF NOT EXISTS idx_sessions_updated ON sessions(updated_at DESC)`,
+		`CREATE INDEX IF NOT EXISTS idx_messages_summary ON messages(session_id, seq DESC) WHERE is_summary=1`,
 		`CREATE TABLE IF NOT EXISTS memory (
 			id         INTEGER PRIMARY KEY AUTOINCREMENT,
 			kind       TEXT NOT NULL,
@@ -190,8 +197,14 @@ func (s *Store) migrate() error {
 	return tx.Commit()
 }
 
-func (s *Store) ensureFTSTriggers() error {
-	triggers := []string{
+func (s *Store) migrateFTS() error {
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	statements := []string{
+		`CREATE VIRTUAL TABLE IF NOT EXISTS memory_fts USING fts5(content, content='memory', content_rowid='id')`,
 		`CREATE TRIGGER IF NOT EXISTS memory_ai AFTER INSERT ON memory BEGIN
 			INSERT INTO memory_fts(rowid, content) VALUES (new.id, new.content);
 		END`,
@@ -203,12 +216,26 @@ func (s *Store) ensureFTSTriggers() error {
 			INSERT INTO memory_fts(rowid, content) VALUES (new.id, new.content);
 		END`,
 	}
-	for _, q := range triggers {
-		if _, err := s.db.Exec(q); err != nil {
+	for _, q := range statements {
+		if _, err := tx.Exec(q); err != nil {
 			return err
 		}
 	}
-	return nil
+	// Backfill rows created by releases that ran without FTS5.
+	result, err := tx.Exec(`INSERT OR IGNORE INTO kv(key,value) VALUES('memory_fts_backfill','1')`)
+	if err != nil {
+		return err
+	}
+	changed, err := result.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if changed > 0 {
+		if _, err := tx.Exec(`INSERT INTO memory_fts(memory_fts) VALUES('rebuild')`); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
 }
 
 func nowMS() int64 { return time.Now().UnixMilli() }

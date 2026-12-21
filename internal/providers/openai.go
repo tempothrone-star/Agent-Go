@@ -112,10 +112,8 @@ func (p *OpenAI) convert(req Request) openAIRequest {
 				om.ToolName = "tool"
 			}
 		}
-		for i := range m.ToolCalls {
-			tc := m.ToolCalls[i]
-			idx := i
-			o := openAIToolCall{Index: &idx, ID: tc.ID, Type: "function"}
+		for _, tc := range m.ToolCalls {
+			o := openAIToolCall{ID: tc.ID, Type: "function"}
 			o.Function.Name = tc.Name
 			o.Function.Arguments = tc.Arguments
 			om.ToolCalls = append(om.ToolCalls, o)
@@ -213,13 +211,16 @@ func (s *openAIStream) Next() (*Delta, error) {
 			s.usage = &Usage{PromptTokens: ev.Usage.PromptTokens, CompletionTokens: ev.Usage.CompletionTokens}
 		}
 		for _, ch := range ev.Choices {
-			if ch.Delta.Content != "" {
-				return &Delta{Kind: DeltaText, Text: ch.Delta.Content}, nil
+			if ch.Index != 0 {
+				continue
 			}
 			for _, tc := range ch.Delta.ToolCalls {
 				idx := 0
 				if tc.Index != nil {
 					idx = *tc.Index
+				}
+				if idx < 0 || idx >= 16 {
+					return nil, fmt.Errorf("providers: invalid tool call index %d", idx)
 				}
 				cur := s.pending[idx]
 				if cur == nil {
@@ -232,7 +233,13 @@ func (s *openAIStream) Next() (*Delta, error) {
 				if tc.Function.Name != "" {
 					cur.Name = tc.Function.Name
 				}
+				if len(cur.Arguments)+len(tc.Function.Arguments) > 128<<10 {
+					return nil, fmt.Errorf("providers: tool arguments exceed byte limit")
+				}
 				cur.Arguments += tc.Function.Arguments
+			}
+			if ch.Delta.Content != "" {
+				return &Delta{Kind: DeltaText, Text: ch.Delta.Content}, nil
 			}
 			if ch.FinishReason == "tool_calls" {
 				if tc := s.popToolCall(); tc != nil {

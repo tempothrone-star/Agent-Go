@@ -111,47 +111,44 @@ func (a *Assembler) Assemble(opt AssembleOptions) (Assembly, error) {
 		prefix = append(prefix, sys)
 	}
 
-	// 2. Recall (budgeted, deduped against system text).
-	sysText := opt.System
+	// Reserve the bulk of the budget for the user's active conversation.
+	prefixBudget := opt.BudgetTokens / 4
+	prefixCost := estimateAll(prefix)
 	seen := make(map[string]struct{}, len(opt.Recall))
 	for _, e := range opt.Recall {
-		if len(asm.Messages)+len(prefix) > 0 {
-			// dedup: skip identical content already in prefix
+		if e.Provenance != "owner" || e.Content == "" || strings.Contains(opt.System, e.Content) {
+			continue
 		}
 		if _, ok := seen[e.Content]; ok {
 			continue
 		}
-		if strings.Contains(sysText, e.Content) {
+		msg := providers.Message{
+			Role:    providers.RoleSystem,
+			Content: fmt.Sprintf("[user memory/%s] %s", e.Kind, e.Content),
+		}
+		cost := MessageTokens(msg)
+		if prefixCost+cost > prefixBudget {
 			continue
 		}
 		seen[e.Content] = struct{}{}
-		prefix = append(prefix, providers.Message{
-			Role:    providers.RoleSystem,
-			Content: fmt.Sprintf("[memory:%s/%s] %s", e.Provenance, e.Kind, e.Content),
-		})
+		prefix = append(prefix, msg)
+		prefixCost += cost
 		asm.RecallCount++
 	}
-	if asm.RecallCount > 0 && opt.Recall != nil && len(opt.Recall) > 0 {
-		// trim recall if it alone blows past 25% of budget
-		for len(prefix) > 0 && estimateAll(prefix) > opt.BudgetTokens/4 {
-			// drop the last recall block (keep the system prompt)
-			if prefix[len(prefix)-1].Content == sysText && sysText != "" {
-				break
-			}
-			prefix = prefix[:len(prefix)-1]
-			asm.RecallCount--
-		}
+	if opt.EnableCaching && len(prefix) > 0 {
+		prefix[len(prefix)-1].CacheSystem = true
 	}
 
-	// 3. Latest summary (originals stay in storage untouched, §8).
 	if a.store != nil && opt.SessionID != "" {
 		if sum, err := a.store.LatestSummary(opt.SessionID); err == nil {
-			prefix = append(prefix, providers.Message{
-				Role: providers.RoleSystem,
-				Content: "[summary of earlier conversation; details remain in session history]\n" +
-					sum.Content,
-			})
-			asm.SummaryIncluded = true
+			msg := providers.Message{
+				Role:    providers.RoleUser,
+				Content: "[previous conversation summary, for reference]\n" + sum.Content,
+			}
+			if prefixCost+MessageTokens(msg) <= opt.BudgetTokens/2 {
+				prefix = append(prefix, msg)
+				asm.SummaryIncluded = true
+			}
 		}
 	}
 
@@ -195,6 +192,12 @@ func (a *Assembler) Assemble(opt AssembleOptions) (Assembly, error) {
 	}
 done:
 
+	// Drop a partial oldest turn (which could begin with an orphan tool result).
+	for len(tail) > 0 && tail[len(tail)-1].Role != providers.RoleUser {
+		used -= MessageTokens(tail[len(tail)-1])
+		tail = tail[:len(tail)-1]
+		asm.TruncatedMessages++
+	}
 	// tail is newest-first; reverse to chronological.
 	for i, j := 0, len(tail)-1; i < j; i, j = i+1, j-1 {
 		tail[i], tail[j] = tail[j], tail[i]
@@ -203,11 +206,6 @@ done:
 	asm.Messages = append(prefix, tail...)
 	asm.PromptTokens = used
 
-	// Prompt caching: mark the last stable-prefix block (only meaningful
-	// when history follows it, so the cached prefix stays byte-stable).
-	if opt.EnableCaching && len(prefix) > 0 {
-		prefix[len(prefix)-1].CacheSystem = true
-	}
 	return asm, nil
 }
 
@@ -231,6 +229,7 @@ func toProviderMessage(m storage.Message) providers.Message {
 		// Persisted tool invocation rows keep the call metadata in
 		// ToolName/ToolCallID; reconstruct a single tool call.
 		pm.ToolCalls = []providers.ToolCall{{ID: m.ToolCallID, Name: m.ToolName, Arguments: m.Content}}
+		pm.Content, pm.ToolCallID, pm.ToolName = "", "", ""
 	}
 	return pm
 }
@@ -242,51 +241,25 @@ func (a *Assembler) NeedsSummary(sessionID string, budget int, triggerRatio floa
 	if a.store == nil || sessionID == "" || triggerRatio <= 0 {
 		return false, 0, nil
 	}
-	msgs, err := a.store.Messages(sessionID, 1000, -1, true) // newest 1000, bounded
-	if err != nil {
-		return false, 0, err
+	if budget <= 0 {
+		return false, 0, nil
 	}
-	var nonSummary []storage.Message
-	for _, m := range msgs {
-		if !m.IsSummary && m.Role != "system" {
-			nonSummary = append(nonSummary, m)
-		}
-	}
-	total := 0
-	for _, m := range nonSummary {
-		total += EstimateTokens(m.Content)
-	}
-	trigger := int(float64(budget) * triggerRatio)
-	if total < trigger {
-		return false, total, nil
-	}
-	// Already summarised recently? Compare summary seq to oldest
-	// un-summarised content: if a summary exists covering the bulk
-	// (summary seq >= median seq), skip.
-	sum, err := a.store.LatestSummary(sessionID)
-	if err == nil && sum.Seq > 0 {
-		// covered when summary was created after at least half the tail
-		if sum.Seq >= nonSummary[len(nonSummary)/2].Seq {
-			return false, total, nil
-		}
-	}
-	return true, total, nil
+	totalBytes, err := a.store.UnsummarizedBytes(sessionID)
+	estimate := int((totalBytes + 3) / 4)
+	return estimate >= int(float64(budget)*triggerRatio), estimate, err
 }
 
 // SummarisationPrompt builds the auxiliary summariser input.
 func SummarisationPrompt(history []storage.Message, budgetTokens int) string {
 	var b strings.Builder
 	b.WriteString("Summarise the following conversation for continuity. Keep facts, decisions, names, numbers and open tasks. Max 300 words.\n\n")
-	kept := 0
 	for _, m := range history {
 		line := fmt.Sprintf("%s: %s\n", m.Role, m.Content)
-		if EstimateTokens(b.String()+line) > budgetTokens {
+		if (b.Len()+len(line)+3)/4+1 > budgetTokens {
 			break
 		}
 		b.WriteString(line)
-		kept++
 	}
-	_ = kept
 	return b.String()
 }
 

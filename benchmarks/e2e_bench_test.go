@@ -94,7 +94,7 @@ func BenchmarkEngineTurn(b *testing.B) {
 		Memory:  memory.NewManager(store, cfg.Memory),
 		Bus:     events.NewBus(64),
 		Gate:    security.NewGate(security.NewPolicy(cfg.Security), nil, security.NewAuditor(store)),
-		Bucket:  scheduler.NewBucket(1_000_000),
+		Bucket:  scheduler.NewBucket(0),
 		Auditor: security.NewAuditor(store),
 	})
 

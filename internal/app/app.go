@@ -8,6 +8,7 @@ package app
 import (
 	"context"
 	"fmt"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"time"
@@ -131,6 +132,9 @@ func Open(opts Options) (*App, error) {
 	}
 
 	mem := memory.NewManager(store, cfg.Memory)
+	if _, err := mem.ApplyRetention(); err != nil {
+		slog.Warn("episode retention failed", "error", err)
+	}
 	auditor := security.NewAuditor(store)
 	if !cfg.Security.AuditEnabled {
 		auditor = nil

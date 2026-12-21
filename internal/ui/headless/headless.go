@@ -1,6 +1,6 @@
 // Package headless runs the agent with zero rendering infrastructure:
-// plain stdout (or NDJSON for machines). It subscribes to the event bus
-// like every other front-end — no privileged path into the core (§3).
+// plain stdout (or NDJSON for machines). It receives events from the core
+// through a synchronous turn sink that preserves every output event.
 package headless
 
 import (
@@ -30,50 +30,25 @@ type Options struct {
 
 // Run executes a one-shot prompt or an interactive stdin loop.
 func Run(ctx context.Context, a *app.App, opts Options) error {
-	sub, cancel := a.Bus.Subscribe("headless", 256)
-	defer cancel()
-
-	// Event pump: plain text mirrors assistant deltas; JSON mode emits
-	// one event per line.
-	pumpCtx, stopPump := context.WithCancel(ctx)
-	defer stopPump()
-	pumpDone := make(chan struct{})
-	go func() {
-		defer close(pumpDone)
-		for {
-			select {
-			case <-pumpCtx.Done():
-				return
-			case ev, ok := <-sub:
-				if !ok {
-					return
-				}
-				printEvent(opts.JSON, os.Stdout, ev)
-			}
-		}
-	}()
-
 	runTurn := func(input string) error {
-		res := a.Engine.RunTurn(ctx, appTurn(opts, input))
+		req := appTurn(opts, input)
+		req.OnEvent = func(ev events.Event) { printEvent(opts.JSON, os.Stdout, ev) }
+		res := a.Engine.RunTurn(ctx, req)
+		if res.SessionID != "" {
+			opts.SessionID = res.SessionID
+		}
 		if res.Err != nil {
 			return res.Err
 		}
 		if res.Cancelled {
 			return fmt.Errorf("cancelled")
 		}
-		if !opts.JSON {
-			fmt.Fprintf(os.Stdout, "\n[session %s | %d in / %d out tokens | %s]\n",
-				res.SessionID[:min(8, len(res.SessionID))], res.PromptTokens,
-				res.CompletionTokens, res.Duration.Round(time.Millisecond))
-		}
+
 		return nil
 	}
 
 	if strings.TrimSpace(opts.Prompt) != "" {
-		err := runTurn(opts.Prompt)
-		stopPump()
-		<-pumpDone
-		return err
+		return runTurn(opts.Prompt)
 	}
 
 	// Interactive loop over stdin lines.
@@ -102,15 +77,15 @@ func Run(ctx context.Context, a *app.App, opts Options) error {
 		}
 		if strings.HasPrefix(line, "/session ") {
 			opts.SessionID = strings.TrimSpace(strings.TrimPrefix(line, "/session "))
-			fmt.Fprintf(os.Stdout, "session set to %s\n", opts.SessionID)
+			if !opts.JSON {
+				fmt.Fprintf(os.Stdout, "session set to %s\n", opts.SessionID)
+			}
 			continue
 		}
 		if err := runTurn(line); err != nil {
 			fmt.Fprintf(os.Stderr, "error: %v\n", err)
 		}
 	}
-	stopPump()
-	<-pumpDone
 	return sc.Err()
 }
 
@@ -163,11 +138,4 @@ func printEvent(asJSON bool, w io.Writer, ev events.Event) {
 			fmt.Fprintf(w, "\n[module %s.%s error: %s]\n", d.Module, d.Function, d.Err)
 		}
 	}
-}
-
-func min(a, b int) int {
-	if a < b {
-		return a
-	}
-	return b
 }

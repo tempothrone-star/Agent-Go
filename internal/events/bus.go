@@ -141,10 +141,9 @@ type ErrorData struct {
 
 // subscriber is one bounded queue.
 type subscriber struct {
-	ch     chan Event
-	name   string
-	drops  atomic.Uint64
-	closed atomic.Bool
+	ch    chan Event
+	name  string
+	drops atomic.Uint64
 }
 
 // Dropped reports how many events this subscriber lost to its bounded
@@ -153,12 +152,13 @@ func (s *subscriber) Dropped() uint64 { return s.drops.Load() }
 
 // Bus fans events out to subscribers with a bounded history ring.
 type Bus struct {
-	mu      sync.RWMutex
-	subs    map[uint64]*subscriber
-	nextID  uint64
-	history []Event
-	histCap int
-	now     func() time.Time
+	mu       sync.RWMutex
+	subs     map[uint64]*subscriber
+	nextID   uint64
+	history  []Event
+	histCap  int
+	histNext int
+	now      func() time.Time
 }
 
 // NewBus creates a bus that retains up to histCap recent events.
@@ -192,10 +192,8 @@ func (b *Bus) Subscribe(name string, queueCap int) (<-chan Event, func()) {
 		once.Do(func() {
 			b.mu.Lock()
 			delete(b.subs, id)
+			close(s.ch)
 			b.mu.Unlock()
-			if s.closed.CompareAndSwap(false, true) {
-				close(s.ch)
-			}
 		})
 	}
 	return s.ch, cancel
@@ -209,22 +207,14 @@ func (b *Bus) Publish(ev Event) {
 	}
 
 	b.mu.Lock()
+	defer b.mu.Unlock()
 	if len(b.history) == b.histCap {
-		copy(b.history, b.history[1:])
-		b.history[len(b.history)-1] = ev
+		b.history[b.histNext] = ev
+		b.histNext = (b.histNext + 1) % b.histCap
 	} else {
 		b.history = append(b.history, ev)
 	}
-	subs := make([]*subscriber, 0, len(b.subs))
 	for _, s := range b.subs {
-		subs = append(subs, s)
-	}
-	b.mu.Unlock()
-
-	for _, s := range subs {
-		if s.closed.Load() {
-			continue
-		}
 		select {
 		case s.ch <- ev:
 		default:
@@ -247,9 +237,9 @@ func (b *Bus) Publish(ev Event) {
 func (b *Bus) History() []Event {
 	b.mu.RLock()
 	defer b.mu.RUnlock()
-	out := make([]Event, len(b.history))
-	copy(out, b.history)
-	return out
+	out := make([]Event, 0, len(b.history))
+	out = append(out, b.history[b.histNext:]...)
+	return append(out, b.history[:b.histNext]...)
 }
 
 // Subscribers reports the current subscriber count (for tests/metrics).

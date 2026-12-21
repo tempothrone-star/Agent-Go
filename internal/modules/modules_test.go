@@ -89,7 +89,8 @@ func TestWasmWordCount(t *testing.T) {
 		t.Skip("module.wasm not built (run scripts/wasm.sh)")
 	}
 
-	r := modules.New(modules.Options{DefaultWallMS: 2000})
+	r := modules.New(modules.Options{DefaultWallMS: 5000})
+	defer r.Close(context.Background())
 	if err := r.ScanWasm(dir); err != nil {
 		t.Fatalf("scan: %v", err)
 	}
@@ -116,16 +117,21 @@ func TestWasmWordCount(t *testing.T) {
 		t.Fatalf("word count wrong: %+v", out)
 	}
 
-	// Tampering with the artifact must be detected (integrity, §11).
-	if err := os.WriteFile(filepath.Join(dst, "module.wasm"), []byte("not wasm"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	r2 := modules.New(modules.Options{DefaultWallMS: 2000})
+	// An artifact change between enablement and first compile must fail closed.
+	r2 := modules.New(modules.Options{DefaultWallMS: 3000})
+	defer r2.Close(context.Background())
 	if err := r2.ScanWasm(dir); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := r2.Execute(context.Background(), "wordcount", "word_count", []byte(`{"text":"x"}`)); err == nil {
-		t.Fatal("tampered artifact must fail closed")
+	if err := r2.SetEnabled("wordcount", true); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dst, "module.wasm"), []byte("not wasm"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r2.Execute(context.Background(), "wordcount", "word_count", []byte(`{"text":"x"}`)); err == nil ||
+		!strings.Contains(err.Error(), "integrity") {
+		t.Fatalf("expected an integrity error, got %v", err)
 	}
 }
 

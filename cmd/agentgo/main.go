@@ -24,7 +24,7 @@ import (
 	"github.com/tempothrone-star/Agent-Go/internal/ui/tui"
 )
 
-const version = "0.1.0"
+const version = "0.2.0"
 
 func main() {
 	if len(os.Args) < 2 {
@@ -73,7 +73,7 @@ Usage:
       --approval MODE         prompt|deny|allow (permission policy)
   agentgo gui                 desktop GUI (requires display)
   agentgo modules list|enable|disable ID
-  agentgo memory list|search Q|add TEXT|forget ID|export
+  agentgo memory list|search Q|add TEXT|forget ID|import FILE|export
   agentgo sessions list|delete ID
   agentgo credentials set REF  (reads secret from stdin)
   agentgo doctor              environment diagnostics
@@ -296,6 +296,21 @@ func runMemory(args []string) {
 			a.Auditor.RecordAction("user", "memory.forget", fmt.Sprintf("#%d", id), "allow", "")
 		}
 		fmt.Println("forgotten")
+	case "import":
+		if len(rest) != 2 {
+			fatal(fmt.Errorf("usage: memory import <file>"))
+		}
+		file, err := os.Open(rest[1])
+		if err != nil {
+			fatal(err)
+		}
+		count, err := a.Memory.Import(file)
+		_ = file.Close()
+		if err != nil {
+			fatal(err)
+		}
+		a.Auditor.RecordAction("user", "memory.import", "memories", "allow", fmt.Sprint(count))
+		fmt.Printf("imported %d entries\n", count)
 	case "export":
 		entries, err := a.Memory.Export(10000)
 		if err != nil {

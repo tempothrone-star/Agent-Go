@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"errors"
 	"io"
 	"net/http"
 	"time"
@@ -13,24 +14,32 @@ import (
 // building block for the OpenAI-compatible, Anthropic and Gemini clients.
 // Parsing is streaming (O(bytes)) — no full-body buffering (§9).
 type sseReader struct {
-	body   io.ReadCloser
-	sc     *bufio.Scanner
-	closer func() error
+	body      io.ReadCloser
+	sc        *bufio.Scanner
+	done      bool
+	remaining int
 }
 
 func newSSEReader(body io.ReadCloser) *sseReader {
 	sc := bufio.NewScanner(body)
 	// Allow long single-line JSON payloads (tool calls, big completions).
-	sc.Buffer(make([]byte, 0, 64*1024), 4*1024*1024)
-	return &sseReader{body: body, sc: sc}
+	sc.Buffer(make([]byte, 0, 4096), 1<<20)
+	return &sseReader{body: body, sc: sc, remaining: 4 << 20}
 }
 
 // nextEvent returns the next `data:` payload; io.EOF at stream end.
 // Lines that are comments, event: or id: fields are skipped.
 func (r *sseReader) nextEvent() ([]byte, error) {
+	if r.done {
+		return nil, io.EOF
+	}
 	var data []byte
 	for r.sc.Scan() {
 		line := r.sc.Bytes()
+		r.remaining -= len(line) + 1
+		if r.remaining < 0 {
+			return nil, errors.New("providers: SSE stream exceeds byte limit")
+		}
 		if len(line) == 0 {
 			if data != nil {
 				return data, nil
@@ -38,15 +47,21 @@ func (r *sseReader) nextEvent() ([]byte, error) {
 			continue // event separator with no accumulated data
 		}
 		if bytes.HasPrefix(line, []byte("data:")) {
-			v := bytes.TrimSpace(line[len("data:"):])
-			if bytes.Equal(v, []byte("[DONE]")) {
+			v := bytes.TrimPrefix(line[len("data:"):], []byte(" "))
+			if bytes.Equal(bytes.TrimSpace(v), []byte("[DONE]")) {
+				r.done = true
+				if data != nil {
+					return data, nil
+				}
 				return nil, io.EOF
 			}
-			if data == nil {
-				data = append(data[:0], v...)
-			} else {
-				data = append(data, v...)
+			if data != nil {
+				data = append(data, '\n')
 			}
+			if len(data)+len(v) > 1<<20 {
+				return nil, errors.New("providers: SSE event exceeds byte limit")
+			}
+			data = append(data, v...)
 			continue
 		}
 		// event:/id:/retry: lines ignored — providers distinguish by payload.
@@ -86,6 +101,8 @@ func newTimeoutClient(headerTimeout time.Duration) *http.Client {
 		headerTimeout = 60 * time.Second
 	}
 	return &http.Client{
+		// Provider credentials must stay on the configured endpoint.
+		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 		Transport: &http.Transport{
 			MaxIdleConns:          8,
 			MaxIdleConnsPerHost:   4,
